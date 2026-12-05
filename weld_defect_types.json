@@ -1,0 +1,206 @@
+{
+  "types": [
+    "no_defect",
+    "porosity",
+    "spatter",
+    "undercut",
+    "burn_through",
+    "crack",
+    "lack_of_fusion"
+  ],
+  "test_accuracy": 0.8802469135802469,
+  "per_type": {
+    "no_defect": {
+      "precision": 0.9832775919732442,
+      "recall": 0.8212290502793296,
+      "f1-score": 0.8949771689497716,
+      "support": 358.0
+    },
+    "porosity": {
+      "precision": 0.5396825396825397,
+      "recall": 0.9444444444444444,
+      "f1-score": 0.6868686868686869,
+      "support": 36.0
+    },
+    "spatter": {
+      "precision": 0.8580441640378549,
+      "recall": 0.9066666666666666,
+      "f1-score": 0.8816855753646677,
+      "support": 300.0
+    },
+    "undercut": {
+      "precision": 0.9714285714285714,
+      "recall": 1.0,
+      "f1-score": 0.9855072463768116,
+      "support": 34.0
+    },
+    "burn_through": {
+      "precision": 0.7857142857142857,
+      "recall": 0.9705882352941176,
+      "f1-score": 0.868421052631579,
+      "support": 34.0
+    },
+    "crack": {
+      "precision": 0.25,
+      "recall": 0.3333333333333333,
+      "f1-score": 0.2857142857142857,
+      "support": 3.0
+    },
+    "lack_of_fusion": {
+      "precision": 0.9,
+      "recall": 1.0,
+      "f1-score": 0.9473684210526315,
+      "support": 45.0
+    }
+  },
+  "confusion_matrix": [
+    [
+      294,
+      3,
+      43,
+      1,
+      9,
+      3,
+      5
+    ],
+    [
+      0,
+      34,
+      2,
+      0,
+      0,
+      0,
+      0
+    ],
+    [
+      2,
+      26,
+      272,
+      0,
+      0,
+      0,
+      0
+    ],
+    [
+      0,
+      0,
+      0,
+      34,
+      0,
+      0,
+      0
+    ],
+    [
+      1,
+      0,
+      0,
+      0,
+      33,
+      0,
+      0
+    ],
+    [
+      2,
+      0,
+      0,
+      0,
+      0,
+      1,
+      0
+    ],
+    [
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      45
+    ]
+  ],
+  "sources": {
+    "wdd-3-g3lbk": {
+      "version": "3",
+      "classes": [
+        "Burn Through-BT",
+        "Contamination-CN",
+        "Lack of Fusion-LoF",
+        "Normal Weld Surface-NWS",
+        "Spatter-SR",
+        "Surface Crack-SC",
+        "Undercut-UC"
+      ],
+      "train": {
+        "spatter": 774,
+        "background": 2000,
+        "lack_of_fusion": 747,
+        "undercut": 720,
+        "burn_through": 786,
+        "crack": 114
+      },
+      "valid": {
+        "burn_through": 75,
+        "spatter": 89,
+        "background": 300,
+        "undercut": 86,
+        "crack": 11,
+        "lack_of_fusion": 59
+      },
+      "test": {
+        "undercut": 34,
+        "background": 174,
+        "burn_through": 34,
+        "lack_of_fusion": 45,
+        "spatter": 31,
+        "crack": 3
+      }
+    },
+    "welding-defect-9umix": {
+      "version": "1",
+      "classes": [
+        "bad weld",
+        "crack",
+        "good weld",
+        "porosity",
+        "spatter"
+      ],
+      "train": {
+        "spatter": 626,
+        "no_defect": 1163,
+        "porosity": 1185,
+        "crack": 6
+      },
+      "valid": {
+        "no_defect": 105,
+        "porosity": 152,
+        "spatter": 211,
+        "crack": 1
+      },
+      "test": {
+        "background": 66,
+        "spatter": 269,
+        "porosity": 36,
+        "no_defect": 47
+      }
+    },
+    "m-swo6d": {
+      "version": "1",
+      "classes": [
+        "crack",
+        "porosity",
+        "undercut"
+      ],
+      "train": {},
+      "valid": {},
+      "test": {
+        "background": 13
+      }
+    },
+    "cc0_good": {
+      "train": 118,
+      "valid": 97,
+      "test": 58
+    }
+  },
+  "attribution": "WDD 3 (Weld defect Detection), welding defect (Delvin), m (welding) - Roboflow Universe, CC BY 4.0; Welding Defect - Object Detection (sukmaadhiwijaya) - CC0"
+}
