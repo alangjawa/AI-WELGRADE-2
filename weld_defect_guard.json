@@ -1,0 +1,1 @@
+{"threshold": 0.56, "good_max": 0.50, "bad_min": 0.75, "trained_on": "Welding Defect - Object Detection (sukmaadhiwijaya, CC0), 4,218 crops", "test_accuracy": 0.843, "test_auc": 0.935}
