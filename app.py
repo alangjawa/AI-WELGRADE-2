@@ -51,7 +51,7 @@ CLASS_NAMES_PATH = APP_DIR / "class_names.json"
 FEEDBACK_CSV = APP_DIR / "user_evaluation_cqi.csv"
 
 IMG_SIZE = (224, 224)
-APP_VERSION = "Localhost edition 2.0"
+APP_VERSION = "AI-WELGRADE 2.1"
 
 APP_URL = "https://ai-welgrade.streamlit.app/"
 FORM_URL = "https://docs.google.com/forms/d/e/1FAIpQLSeCRriu80Pyo4lReS4_EvjOwczZJBIgp83hBwS7hMqpddbN5A/viewform"
@@ -405,11 +405,80 @@ def rubric_scores(predicted_class, confidence, project_type):
     return selected, total, max_mark, percentage
 
 
-def run_assessment(image, student_name, company, welding_process, project_type):
-    predicted_class, confidence, probabilities = predict_image(image)
+# ---------- Enhanced analysis (v2.1) ----------
+# 1. Multi-view analysis: the photo is checked 6 times (full frame, 90% and 80% centre crops,
+#    each also mirrored) and the probabilities are averaged. One odd view can no longer decide the result.
+# 2. Defect-sensitive decision: calling a bad weld "good" is the costly mistake, so a weld is
+#    reported as Bad when the bad-weld evidence is strong, even if Good has the highest probability.
+#    Thresholds are set conservatively and can be tuned once instructor-verified photos are collected.
+BAD_ALERT = 35.0      # average Bad Weld probability (%) that is enough to report Bad
+BAD_VOTES = 3         # or: this many of the 6 views say Bad
+GOOD_MIN = 60.0       # Good needs at least this probability (%) ...
+DEFECT_SHARE = 40.0   # ... otherwise, if Moderate + Bad reach this (%), report Moderate
+
+
+def analysis_views(image):
+    image = image.convert("RGB")
+    w, h = image.size
+    views = []
+    for scale in (1.0, 0.9, 0.8):
+        cw, ch = int(w * scale), int(h * scale)
+        left, top = (w - cw) // 2, (h - ch) // 2
+        crop = image.crop((left, top, left + cw, top + ch)).resize(IMG_SIZE)
+        views.append(np.array(crop))
+        views.append(np.array(crop.transpose(Image.FLIP_LEFT_RIGHT)))
+    return np.stack(views)
+
+
+def predict_image_enhanced(image, defect_sensitive=True):
+    preds = model.predict(analysis_views(image), verbose=0)
+    avg = preds.mean(axis=0)
+    probabilities = {cls: float(p * 100) for cls, p in zip(class_names, avg)}
+    votes = [class_names[int(i)] for i in preds.argmax(axis=1)]
+    raw_class = class_names[int(np.argmax(avg))]
+    agreement = votes.count(raw_class)
+
+    final_class, note = raw_class, ""
+    if defect_sensitive:
+        p_good = probabilities.get("good_weld", 0)
+        p_mod = probabilities.get("moderate_weld", 0)
+        p_bad = probabilities.get("bad_weld", 0)
+        bad_votes = votes.count("bad_weld")
+        if raw_class != "bad_weld" and (p_bad >= BAD_ALERT or bad_votes >= BAD_VOTES):
+            final_class = "bad_weld"
+            note = (f"Raised from {display_label(raw_class)} to Bad Weld: bad-weld probability is {p_bad:.0f}%"
+                    + (f" and {bad_votes} of {len(votes)} views show bad-weld features." if bad_votes else
+                       f", at or above the {BAD_ALERT:.0f}% alert level."))
+        elif raw_class == "good_weld" and p_good < GOOD_MIN and (p_mod + p_bad) >= DEFECT_SHARE:
+            final_class = "moderate_weld"
+            note = (f"Raised from Good Weld to Moderate Weld: Good is only {p_good:.0f}% and "
+                    f"defect classes together reach {p_mod + p_bad:.0f}%.")
+
+    confidence = probabilities[final_class]
+    return {
+        "predicted_class": final_class,
+        "confidence": confidence,
+        "probabilities": probabilities,
+        "raw_class": raw_class,
+        "agreement": agreement,
+        "n_views": len(votes),
+        "decision_note": note,
+    }
+
+
+def run_assessment(image, student_name, company, welding_process, project_type, defect_sensitive=True):
+    ai = predict_image_enhanced(image, defect_sensitive)
+    predicted_class, confidence, probabilities = ai["predicted_class"], ai["confidence"], ai["probabilities"]
     scores, total_score, max_mark, percentage = rubric_scores(predicted_class, confidence, project_type)
     status, status_message = confidence_status(confidence)
+    if ai["agreement"] <= ai["n_views"] // 2 and status == "High Confidence":
+        status, status_message = confidence_status(min(confidence, 79.9))
     return {
+        "raw_class": ai["raw_class"],
+        "agreement": ai["agreement"],
+        "n_views": ai["n_views"],
+        "decision_note": ai["decision_note"],
+        "defect_sensitive": defect_sensitive,
         "student_name": student_name,
         "company": company,
         "welding_process": welding_process,
@@ -683,6 +752,12 @@ def create_pdf_report(result):
     probs = sorted(result["probabilities"].items(), key=lambda kv: -kv[1])
     story.append(Paragraph("Class Probability", heading))
     story.append(Paragraph(" &nbsp; | &nbsp; ".join(f"{display_label(k)}: <b>{v:.2f}%</b>" for k, v in probs), body))
+    if "n_views" in result:
+        story.append(Paragraph(
+            f'Averaged over {result["n_views"]} views of the photo; {result["agreement"]} of {result["n_views"]} views agree. '
+            f'Defect-sensitive mode: {"on" if result.get("defect_sensitive") else "off"}.', body))
+    if result.get("decision_note"):
+        story.append(Paragraph("<b>Defect-sensitive check:</b> " + html.escape(result["decision_note"]), body))
 
     story.append(Paragraph("Feedback", heading))
     story.append(Paragraph(result["feedback"]["summary"], body))
@@ -753,9 +828,46 @@ def add_to_history(result):
         "Confidence %": round(result["confidence"], 1),
         "Score": f'{result["total_score"]} / {result["max_mark"]}',
         "Percent %": round(result["percentage"], 1),
+        "Model class": display_label(result.get("raw_class", result["predicted_class"])),
+        "Instructor verdict": VERDICTS[0],
         "_class": result["predicted_class"],
         "_thumb": image_b64(thumb, 240),
+        "_jpeg": base64.b64decode(image_b64(result["image"], 1024)),
     })
+    result["history_id"] = len(st.session_state["history"])
+
+
+VERDICTS = ["Not checked", "AI is correct", "Good Weld", "Moderate Weld", "Bad Weld"]
+LABEL_KEYS = {"Good Weld": "good_weld", "Moderate Weld": "moderate_weld", "Bad Weld": "bad_weld"}
+
+
+def set_verdict(hid):
+    if hid:
+        st.session_state["history"][hid - 1]["Instructor verdict"] = st.session_state[f"verdict_{hid}"]
+
+
+def verified_label(row):
+    v = row["Instructor verdict"]
+    if v == "AI is correct":
+        return row["_class"]
+    return LABEL_KEYS.get(v)
+
+
+def retraining_zip():
+    """Photos sorted into class folders by the instructor's verdict, ready for retraining the model."""
+    import zipfile
+    buf = io.BytesIO()
+    rows = []
+    with zipfile.ZipFile(buf, "w", zipfile.ZIP_DEFLATED) as z:
+        for r in st.session_state["history"]:
+            label = verified_label(r)
+            folder = label if label else "unverified"
+            name = f'{folder}/weld_{datetime.now():%Y%m%d}_{r["No."]:03d}.jpg'
+            z.writestr(name, r["_jpeg"])
+            rows.append({"file": name, "instructor_label": label or "", "ai_class": r["_class"],
+                         "model_class": r["Model class"], "confidence": r["Confidence %"]})
+        z.writestr("labels.csv", pd.DataFrame(rows).to_csv(index=False))
+    return buf.getvalue()
 
 
 def history_stats():
@@ -770,6 +882,8 @@ def history_stats():
         "low": sum(1 for r in h if r["Confidence %"] < 60),
         "counts": counts,
         "trend": [r["Percent %"] for r in h],
+        "checked": sum(1 for r in h if verified_label(r)),
+        "corrected": sum(1 for r in h if verified_label(r) and verified_label(r) != r["_class"]),
     }
 
 
@@ -1013,7 +1127,8 @@ elif page == "Assess Weld":
         with st.spinner("Scanning sample weld..."):
             res = run_assessment(
                 load_sample(pending), st.session_state.get("student_name", "") or "Sample user",
-                st.session_state.get("company", ""), st.session_state["welding_process"], sample_project)
+                st.session_state.get("company", ""), st.session_state["welding_process"], sample_project,
+                st.session_state.get("defect_sensitive", True))
         st.session_state["assessment_result"] = res
         add_to_history(res)
 
@@ -1094,9 +1209,13 @@ elif page == "Assess Weld":
                     <div class="tip info"><b>Fill the frame</b> with the bead · <b>even light</b> · <b>square on</b>, 20–30 cm away · <b>one specimen</b> per photo.</div>
                 """)
 
+        defect_sensitive = st.toggle(
+            "Defect-sensitive mode (recommended)", value=True, key="defect_sensitive",
+            help="Checks 6 views of the photo and reports Bad or Moderate when the defect evidence is strong, "
+                 "even if Good scores slightly higher. Reduces bad welds being passed as good.")
         if st.button("Run AI analysis", type="primary", icon=":material/radar:", disabled=not image_ready, width="stretch"):
-            with st.spinner("Scanning weld bead..."):
-                res = run_assessment(image, student_name, company, welding_process, project_type)
+            with st.spinner("Scanning weld bead from 6 views..."):
+                res = run_assessment(image, student_name, company, welding_process, project_type, defect_sensitive)
             st.session_state["assessment_result"] = res
             add_to_history(res)
             st.rerun()
@@ -1132,9 +1251,10 @@ elif page == "Assess Weld":
             show_html(f"""
                 <div class="log" style="margin-top:12px">
                   <b>&gt;</b> image received · {result["image"].size[0]} × {result["image"].size[1]} px<br>
-                  <b>&gt;</b> resized to 224 × 224 · RGB<br>
-                  <b>&gt;</b> MobileNetV2 inference · 3 classes<br>
-                  <b>&gt;</b> top class <em>{display_label(cls)}</em> · {conf:.2f}%<br>
+                  <b>&gt;</b> {result.get("n_views", 1)} views · 224 × 224 · RGB<br>
+                  <b>&gt;</b> MobileNetV2 inference · 3 classes · views agree {result.get("agreement", 1)}/{result.get("n_views", 1)}<br>
+                  <b>&gt;</b> model top class {display_label(result.get("raw_class", cls))}<br>
+                  <b>&gt;</b> final class <em>{display_label(cls)}</em> · {conf:.2f}%{" · defect-sensitive" if result.get("defect_sensitive") else ""}<br>
                   <b>&gt;</b> rubric · {len(result["scores"])} criteria · {result["total_score"]} / {result["max_mark"]}<br>
                   <b>&gt;</b> status · {result["confidence_status"].lower()} · instructor check required
                 </div>
@@ -1151,6 +1271,7 @@ elif page == "Assess Weld":
                       <div style="margin-top:10px"><span class="pill" style="background:{colour}">{result["confidence_status"]}</span></div>
                     </div>
                   </div>
+                  {f'<div class="tip warn" style="margin:14px 0 0"><b>Defect-sensitive check:</b> {html.escape(result["decision_note"])}</div>' if result.get("decision_note") else ""}
                 </div>
             """)
             rows = "".join(
@@ -1193,6 +1314,18 @@ elif page == "Assess Weld":
                   <div class="tip warn"><b>Instructor check required</b> before the mark is final.</div>
                 </div>
             """)
+
+        st.write("")
+        with st.container(border=True):
+            panel_heading("03", "Instructor verification")
+            hid = result.get("history_id")
+            st.radio(
+                "Is the AI class correct? Your answer is saved in the dashboard and in the retraining pack.",
+                VERDICTS, horizontal=True, key=f"verdict_{hid}",
+                index=VERDICTS.index(st.session_state["history"][hid - 1]["Instructor verdict"]) if hid else 0,
+                on_change=set_verdict, args=(hid,),
+            )
+            st.caption("Corrected photos are the most valuable data for retraining the model. Download them from the Dashboard.")
 
         st.write("")
         if conf < 60:
@@ -1280,11 +1413,17 @@ elif page == "Dashboard":
         st.write("")
         df = pd.DataFrame([{k: v for k, v in r.items() if not k.startswith("_")} for r in st.session_state["history"]])
         st.dataframe(df, hide_index=True, width="stretch")
-        c1, c2, _ = st.columns([1.2, 1.2, 2])
+        st.caption(f'Instructor-checked: {stats["checked"]} of {stats["n"]} · corrected by instructor: {stats["corrected"]}. '
+                   "The retraining pack sorts photos into class folders by the instructor's verdict.")
+        c1, c3, c2 = st.columns([1.2, 1.4, 1.2])
         with c1:
             st.download_button("Download table (CSV)", df.to_csv(index=False).encode("utf-8"),
                                file_name=f"AI_Welgrade_session_{datetime.now():%Y%m%d_%H%M}.csv",
                                mime="text/csv", type="primary", icon=":material/table_view:", width="stretch")
+        with c3:
+            st.download_button("Retraining pack (ZIP)", retraining_zip(),
+                               file_name=f"AI_Welgrade_retraining_{datetime.now():%Y%m%d_%H%M}.zip",
+                               mime="application/zip", icon=":material/model_training:", width="stretch")
         with c2:
             if st.button("Clear session", icon=":material/delete_sweep:", width="stretch"):
                 st.session_state["history"] = []
@@ -1372,9 +1511,9 @@ elif page == "Learning Hub":
             <div class="hud panel"><div class="k" style="margin-bottom:8px">Inside the AI</div>
             <div class="grid g5">
               <div class="tile"><b>1 · Photo</b><span>Phone camera, webcam or file.</span></div>
-              <div class="tile"><b>2 · Resize</b><span>Scaled to 224 × 224 px, RGB.</span></div>
+              <div class="tile"><b>2 · 6 views</b><span>Full frame and two centre crops, each mirrored, at 224 × 224 px.</span></div>
               <div class="tile"><b>3 · Model</b><span>MobileNetV2 transfer learning on real specimens.</span></div>
-              <div class="tile"><b>4 · Classes</b><span>Probability for Good, Moderate and Bad.</span></div>
+              <div class="tile"><b>4 · Decision</b><span>Averaged probabilities; defect-sensitive check guards against passing bad welds.</span></div>
               <div class="tile"><b>5 · Rubric</b><span>Preliminary marks from class and confidence.</span></div>
             </div></div>
         """)
