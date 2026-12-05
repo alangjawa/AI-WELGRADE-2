@@ -54,7 +54,7 @@ CLASS_NAMES_PATH = APP_DIR / "class_names.json"
 FEEDBACK_CSV = APP_DIR / "user_evaluation_cqi.csv"
 
 IMG_SIZE = (224, 224)
-APP_VERSION = "AI-WELGRADE 2.2"
+APP_VERSION = "AI-WELGRADE 2.3"
 
 APP_URL = "https://ai-welgrade.streamlit.app/"
 FORM_URL = "https://docs.google.com/forms/d/e/1FAIpQLSeCRriu80Pyo4lReS4_EvjOwczZJBIgp83hBwS7hMqpddbN5A/viewform"
@@ -301,6 +301,32 @@ if model is not None and GUARD_PATH.exists():
     except Exception:
         guard, GUARD_CFG = None, {}
 
+# Defect-type finder (v2.3): 7 classes (no defect + 6 defect types), trained on ~8,000 labelled
+# defect crops from public datasets (Roboflow Universe CC BY 4.0 + CC0). Scans the photo window by window.
+TYPES_PATH = APP_DIR / "weld_defect_types.keras"
+TYPES_CFG_PATH = APP_DIR / "weld_defect_types.json"
+
+
+@st.cache_resource(show_spinner="Starting the defect-type finder...")
+def load_types():
+    import tensorflow as tf
+    cfg = json.loads(TYPES_CFG_PATH.read_text()) if TYPES_CFG_PATH.exists() else {}
+    return tf.keras.models.load_model(TYPES_PATH), cfg
+
+
+types_model, TYPES_CFG = None, {}
+if model is not None and TYPES_PATH.exists():
+    try:
+        types_model, TYPES_CFG = load_types()
+    except Exception:
+        types_model, TYPES_CFG = None, {}
+
+# Defect-type key -> name in the Learning Hub DEFECTS table
+TYPE_TO_DEFECT = {
+    "porosity": "Porosity", "spatter": "Spatter", "undercut": "Undercut", "burn_through": "Burn-through",
+    "crack": "Crack", "lack_of_fusion": "Overlap / cold lap",
+}
+
 
 # =========================
 # Assessment logic (unchanged from the live app)
@@ -498,19 +524,36 @@ def run_assessment(image, student_name, company, welding_process, project_type, 
     status, status_message = confidence_status(confidence)
     if ai["agreement"] <= ai["n_views"] // 2 and status == "High Confidence":
         status, status_message = confidence_status(min(confidence, 79.9))
-    boxes, marked = [], None
-    if guard is not None and predicted_class != "good_weld":
+    boxes, marked, found = [], None, []
+    if types_model is not None:
+        try:
+            # A weld graded Good must show a defect very clearly before it is marked.
+            min_p = 0.85 if predicted_class == "good_weld" else weld_ai.TYPE_MIN_PROB
+            found = weld_ai.detect_defect_types(types_model, TYPES_CFG.get("types", []), image, min_prob=min_p,
+                                                guard=guard)
+        except Exception:
+            found = []
+    if found:
+        marked = weld_ai.draw_defect_types(image, found)
+    elif guard is not None and predicted_class != "good_weld":
         try:
             boxes, _ = weld_ai.suspect_areas(guard, image)
             marked = weld_ai.draw_suspect_areas(image, boxes) if boxes else None
         except Exception:
             boxes, marked = [], None
+    detected = {}
+    for _, t, p in found:
+        name = TYPE_TO_DEFECT.get(t, t)
+        n, best = detected.get(name, (0, 0))
+        detected[name] = (n + 1, max(best, p * 100))
     return {
+        "defect_types": found,
+        "detected_defects": detected,
         "guard_p_bad": ai.get("guard_p_bad"),
         "fused_score": ai.get("fused_score"),
         "suspect_boxes": boxes,
         "marked_image": marked,
-        "defect_guide": defect_guide(predicted_class, project_type),
+        "defect_guide": defect_guide(predicted_class, project_type, list(detected)),
         "raw_class": ai["raw_class"],
         "agreement": ai["agreement"],
         "n_views": ai["n_views"],
@@ -560,6 +603,9 @@ DEFECTS = [
     ("Overlap / cold lap", "Weld metal rolls over the plate without fusing.",
      "Travel too slow, heat too low, torch angle pointing too far forward.",
      "Increase heat or travel speed, correct the work and travel angles."),
+    ("Crack", "A sharp line or split in the bead, at the toe or in the crater.",
+     "Fast cooling, high restraint, crater left unfilled, contaminated or high-carbon plate.",
+     "Fill the crater, preheat thick or high-carbon plate, clean the joint, avoid rigid clamping."),
     ("Burn-through", "A hole melted right through the plate.",
      "Too much heat for the plate thickness, gap too wide, travel too slow.",
      "Reduce current, travel faster, tighten the fit-up, use a backing bar."),
@@ -593,13 +639,23 @@ GUIDE_BY_CLASS = {
 }
 
 
-def defect_guide(predicted_class, project_type):
-    """Visual defects a student should look for, given the AI class (from the DEFECTS table)."""
+def detected_summary(result):
+    """'Porosity (2 areas, up to 91%), Spatter (1 area, 74%)'"""
+    parts = []
+    for name, (n, best) in (result.get("detected_defects") or {}).items():
+        parts.append(f"{name} ({n} area{'s' if n > 1 else ''}, {'up to ' if n > 1 else ''}{best:.0f}%)")
+    return ", ".join(parts)
+
+
+def defect_guide(predicted_class, project_type, detected=()):
+    """Visual defects a student should look for (from the DEFECTS table): defects the AI found in the
+    photo first, marked 'found by AI', then the usual defects for the AI class."""
     names = list(GUIDE_BY_CLASS.get(predicted_class, []))
     if names and not project_type.startswith("Project 1"):
         names.append("Misalignment (high-low)")
     table = {d[0]: d for d in DEFECTS}
-    return [table[n] for n in names if n in table]
+    out = [(f"{n} (found by AI)",) + table[n][1:] for n in detected if n in table]
+    return out + [table[n] for n in names if n in table and n not in detected]
 
 # =========================
 # Images and helpers
@@ -816,7 +872,12 @@ def create_pdf_report(result):
     story.append(Paragraph(result["feedback"]["feedback"], body))
     story.append(Paragraph("<b>Recommended Improvement:</b> " + result["feedback"]["improvement"], body))
 
-    if result.get("suspect_boxes"):
+    if result.get("defect_types"):
+        story.append(Paragraph("Visual Defects Found by AI", heading))
+        story.append(Paragraph(
+            f'<b>Marked photo:</b> red boxes 1–{len(result["defect_types"])} show visual defects the defect-type finder '
+            f'recognised: <b>{html.escape(detected_summary(result))}</b>. Each must be confirmed on the real weld.', body))
+    elif result.get("suspect_boxes"):
         story.append(Paragraph(
             f'<b>Marked photo:</b> red boxes 1–{len(result["suspect_boxes"])} show where the defect checker found '
             "defect-like features (strongest first). They are not confirmed defect locations.", body))
@@ -1321,10 +1382,13 @@ elif page == "Assess Weld":
         with img_col:
             show_html(f"""
                 <div class="scan"><img src="data:image/jpeg;base64,{image_b64(result["marked_image"] if result.get("marked_image") is not None else result["image"])}" alt="Assessed weld image with suspect areas marked">
-                <div class="grid-o"></div><div class="beam"></div><span class="lbl chip">{"Suspect areas marked" if result.get("suspect_boxes") else "Assessed image"}</span>
+                <div class="grid-o"></div><div class="beam"></div><span class="lbl chip">{"Defects found & marked" if result.get("defect_types") else "Suspect areas marked" if result.get("suspect_boxes") else "Assessed image"}</span>
                 <span class="res" style="background:{colour}">{display_label(cls)}</span></div>
             """)
-            if result.get("suspect_boxes"):
+            if result.get("defect_types"):
+                st.caption(f'Red boxes 1–{len(result["defect_types"])}: visual defects the defect-type finder recognised, '
+                           f'with how sure it is. Found: {detected_summary(result)}. Confirm each one on the real weld.')
+            elif result.get("suspect_boxes"):
                 st.caption(f'Red boxes 1–{len(result["suspect_boxes"])}: areas where the defect checker found defect-like features, '
                            "strongest first. Inspect them closely; they are not confirmed defect locations.")
             probs_sorted = sorted(result["probabilities"].items(), key=lambda kv: -kv[1])
@@ -1335,6 +1399,7 @@ elif page == "Assess Weld":
                   <b>&gt;</b> MobileNetV2 inference · 3 classes · views agree {result.get("agreement", 1)}/{result.get("n_views", 1)}<br>
                   <b>&gt;</b> model top class {display_label(result.get("raw_class", cls))}<br>
                   {f'<b>&gt;</b> defect checker · bad {result["guard_p_bad"]:.1f}% · combined defect score {result["fused_score"]:.0f}/100<br>' if result.get("guard_p_bad") is not None else ""}
+                  {f'<b>&gt;</b> defect-type finder · {html.escape(detected_summary(result))}<br>' if result.get("defect_types") else ""}
                   {f'<b>&gt;</b> suspect areas marked · {len(result["suspect_boxes"])}<br>' if result.get("suspect_boxes") else ""}
                   <b>&gt;</b> final class <em>{display_label(cls)}</em> · {conf:.2f}%{" · defect-sensitive" if result.get("defect_sensitive") else ""}<br>
                   <b>&gt;</b> rubric · {len(result["scores"])} criteria · {result["total_score"]} / {result["max_mark"]}<br>
@@ -1606,7 +1671,7 @@ elif page == "Learning Hub":
             <div class="grid g5">
               <div class="tile"><b>1 · Photo</b><span>Phone camera, webcam or file.</span></div>
               <div class="tile"><b>2 · 6 views</b><span>Full frame and two centre crops, each mirrored, at 224 × 224 px.</span></div>
-              <div class="tile"><b>3 · Two models</b><span>PBS specimen model (Good/Moderate/Bad) plus a defect checker trained on ~2,000 public weld photos.</span></div>
+              <div class="tile"><b>3 · Three models</b><span>PBS specimen model (Good/Moderate/Bad), a defect checker (~2,000 public weld photos) and a defect-type finder (~8,000 labelled defects) that names and marks porosity, spatter, undercut, burn-through, crack and cold lap.</span></div>
               <div class="tile"><b>4 · Decision</b><span>Averaged probabilities; defect-sensitive check guards against passing bad welds.</span></div>
               <div class="tile"><b>5 · Rubric</b><span>Preliminary marks from class and confidence.</span></div>
             </div></div>
@@ -1668,9 +1733,16 @@ elif page == "About":
           <tr><td><b>Input size</b></td><td>224 × 224 pixels, RGB</td></tr>
           <tr><td><b>Mode</b></td><td>Lite Mode visual classification</td></tr>
           <tr><td><b>Engine status</b></td><td>{"Online" if not MODEL_ERROR else "Offline: " + html.escape(MODEL_ERROR[:160])}</td></tr>
-          <tr><td><b>Version</b></td><td>{APP_VERSION} · same scoring logic as {APP_URL}</td></tr>
+          <tr><td><b>Defect checker</b></td><td>{"Online" if guard is not None else "Offline"} · MobileNetV2, good vs bad, test accuracy 84%</td></tr>
+          <tr><td><b>Defect-type finder</b></td><td>{"Online" if types_model is not None else "Offline"} · MobileNetV2, 7 classes (no defect, porosity, spatter, undercut, burn-through, crack, lack of fusion / cold lap), test accuracy {TYPES_CFG.get("test_accuracy", 0) * 100:.0f}%</td></tr>
+          <tr><td><b>Version</b></td><td>{APP_VERSION}</td></tr>
         </table></div>
     """)
+    st.caption(
+        "Training data credits: WDD 3 (Weld defect Detection), welding defect (Delvin) — Roboflow Universe, CC BY 4.0; "
+        "Welding Defect - Object Detection (sukmaadhiwijaya) — CC0. The datasets are not included in this app; "
+        "only the trained models are. The defect-type finder cannot yet recognise uneven bead, crater or misalignment, "
+        "and crack detection is weak (few training examples).")
 
     section("Important limitation", None, "Read before use")
     show_html("""
