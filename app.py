@@ -15,6 +15,7 @@ import base64
 import html
 import io
 import json
+import os
 from datetime import datetime
 from pathlib import Path
 
@@ -24,6 +25,8 @@ import streamlit as st
 import streamlit.components.v1 as components
 from PIL import Image
 from streamlit_option_menu import option_menu
+
+import weld_ai
 
 from reportlab.graphics.shapes import Drawing, Rect
 from reportlab.lib import colors
@@ -51,7 +54,7 @@ CLASS_NAMES_PATH = APP_DIR / "class_names.json"
 FEEDBACK_CSV = APP_DIR / "user_evaluation_cqi.csv"
 
 IMG_SIZE = (224, 224)
-APP_VERSION = "AI-WELGRADE 2.1"
+APP_VERSION = "AI-WELGRADE 2.2"
 
 APP_URL = "https://ai-welgrade.streamlit.app/"
 FORM_URL = "https://docs.google.com/forms/d/e/1FAIpQLSeCRriu80Pyo4lReS4_EvjOwczZJBIgp83hBwS7hMqpddbN5A/viewform"
@@ -279,6 +282,25 @@ except Exception as exc:  # keep the learning pages usable and explain the probl
     with open(CLASS_NAMES_PATH, "r") as f:
         class_names = json.load(f)
 
+# Defect checker (v2.2): a second model, good vs bad, trained on ~2,000 public weld photos.
+GUARD_PATH = APP_DIR / "weld_defect_guard.keras"
+GUARD_CFG_PATH = APP_DIR / "weld_defect_guard.json"
+
+
+@st.cache_resource(show_spinner="Starting the defect checker...")
+def load_guard():
+    import tensorflow as tf
+    cfg = json.loads(GUARD_CFG_PATH.read_text()) if GUARD_CFG_PATH.exists() else {}
+    return tf.keras.models.load_model(GUARD_PATH), cfg
+
+
+guard, GUARD_CFG = None, {}
+if model is not None and GUARD_PATH.exists():
+    try:
+        guard, GUARD_CFG = load_guard()
+    except Exception:
+        guard, GUARD_CFG = None, {}
+
 
 # =========================
 # Assessment logic (unchanged from the live app)
@@ -417,28 +439,31 @@ GOOD_MIN = 60.0       # Good needs at least this probability (%) ...
 DEFECT_SHARE = 40.0   # ... otherwise, if Moderate + Bad reach this (%), report Moderate
 
 
-def analysis_views(image):
-    image = image.convert("RGB")
-    w, h = image.size
-    views = []
-    for scale in (1.0, 0.9, 0.8):
-        cw, ch = int(w * scale), int(h * scale)
-        left, top = (w - cw) // 2, (h - ch) // 2
-        crop = image.crop((left, top, left + cw, top + ch)).resize(IMG_SIZE)
-        views.append(np.array(crop))
-        views.append(np.array(crop.transpose(Image.FLIP_LEFT_RIGHT)))
-    return np.stack(views)
-
 
 def predict_image_enhanced(image, defect_sensitive=True):
-    preds = model.predict(analysis_views(image), verbose=0)
-    avg = preds.mean(axis=0)
-    probabilities = {cls: float(p * 100) for cls, p in zip(class_names, avg)}
-    votes = [class_names[int(i)] for i in preds.argmax(axis=1)]
-    raw_class = class_names[int(np.argmax(avg))]
-    agreement = votes.count(raw_class)
+    ai = weld_ai.analyse(model, class_names, guard, image)
+    probabilities, votes, raw_class = ai["probabilities"], ai["votes"], ai["raw_class"]
+    agreement = ai["agreement"]
 
     final_class, note = raw_class, ""
+    if defect_sensitive and "fused_class" in ai:
+        # v2.2: two models agree on one defect score (see weld_ai.py)
+        final_class = ai["fused_class"]
+        if final_class != raw_class:
+            note = (f"Changed from {display_label(raw_class)} to {display_label(final_class)}: the defect checker "
+                    f"(trained on ~2,000 extra weld photos) gives a bad-weld probability of {ai['guard_p_bad']:.0f}%, "
+                    f"and the combined defect score is {ai['fused_score']:.0f}/100.")
+        return {
+            "predicted_class": final_class,
+            "confidence": ai["fused_confidence"],
+            "probabilities": probabilities,
+            "raw_class": raw_class,
+            "agreement": agreement,
+            "n_views": ai["n_views"],
+            "decision_note": note,
+            "guard_p_bad": ai["guard_p_bad"],
+            "fused_score": ai["fused_score"],
+        }
     if defect_sensitive:
         p_good = probabilities.get("good_weld", 0)
         p_mod = probabilities.get("moderate_weld", 0)
@@ -473,7 +498,19 @@ def run_assessment(image, student_name, company, welding_process, project_type, 
     status, status_message = confidence_status(confidence)
     if ai["agreement"] <= ai["n_views"] // 2 and status == "High Confidence":
         status, status_message = confidence_status(min(confidence, 79.9))
+    boxes, marked = [], None
+    if guard is not None and predicted_class != "good_weld":
+        try:
+            boxes, _ = weld_ai.suspect_areas(guard, image)
+            marked = weld_ai.draw_suspect_areas(image, boxes) if boxes else None
+        except Exception:
+            boxes, marked = [], None
     return {
+        "guard_p_bad": ai.get("guard_p_bad"),
+        "fused_score": ai.get("fused_score"),
+        "suspect_boxes": boxes,
+        "marked_image": marked,
+        "defect_guide": defect_guide(predicted_class, project_type),
         "raw_class": ai["raw_class"],
         "agreement": ai["agreement"],
         "n_views": ai["n_views"],
@@ -548,6 +585,21 @@ STANDARDS = [
      "Visual inspection acceptance criteria used widely in structural steel fabrication."),
 ]
 
+
+GUIDE_BY_CLASS = {
+    "moderate_weld": ["Uneven bead / waviness", "Spatter", "Undercut", "Incomplete weld / crater"],
+    "bad_weld": ["Porosity", "Undercut", "Overlap / cold lap", "Burn-through", "Spatter",
+                 "Uneven bead / waviness", "Incomplete weld / crater"],
+}
+
+
+def defect_guide(predicted_class, project_type):
+    """Visual defects a student should look for, given the AI class (from the DEFECTS table)."""
+    names = list(GUIDE_BY_CLASS.get(predicted_class, []))
+    if names and not project_type.startswith("Project 1"):
+        names.append("Misalignment (high-low)")
+    table = {d[0]: d for d in DEFECTS}
+    return [table[n] for n in names if n in table]
 
 # =========================
 # Images and helpers
@@ -706,7 +758,7 @@ def create_pdf_report(result):
     ]))
     story += [verdict, Spacer(1, 12)]
 
-    img = result["image"].copy()
+    img = (result["marked_image"] if result.get("marked_image") is not None else result["image"]).copy()
     img.thumbnail((700, 700))
     img_buf = io.BytesIO()
     img.save(img_buf, format="JPEG", quality=85)
@@ -763,6 +815,31 @@ def create_pdf_report(result):
     story.append(Paragraph(result["feedback"]["summary"], body))
     story.append(Paragraph(result["feedback"]["feedback"], body))
     story.append(Paragraph("<b>Recommended Improvement:</b> " + result["feedback"]["improvement"], body))
+
+    if result.get("suspect_boxes"):
+        story.append(Paragraph(
+            f'<b>Marked photo:</b> red boxes 1–{len(result["suspect_boxes"])} show where the defect checker found '
+            "defect-like features (strongest first). They are not confirmed defect locations.", body))
+    if result.get("defect_guide"):
+        story.append(Paragraph("Visual Defect Checklist", heading))
+        story.append(Paragraph("Inspect the weld (and the marked areas) for these defects. The instructor ticks what is observed.", body))
+        cell = ParagraphStyle("Cell", parent=body, fontSize=8.5, leading=11)
+        rows = [["Defect", "What to look for", "Likely cause", "How to fix", "Observed"]]
+        for n, what, cause, fix in result["defect_guide"]:
+            rows.append([Paragraph(f"<b>{n}</b>", cell), Paragraph(what, cell), Paragraph(cause, cell),
+                         Paragraph(fix, cell), "[   ]"])
+        guide = Table(rows, colWidths=[80, 110, 135, 135, width - 460], repeatRows=1)
+        guide.setStyle(TableStyle([
+            ("BACKGROUND", (0, 0), (-1, 0), colors.HexColor(NAVY)),
+            ("TEXTCOLOR", (0, 0), (-1, 0), colors.white),
+            ("FONTNAME", (0, 0), (-1, 0), "Helvetica-Bold"),
+            ("FONTSIZE", (0, 0), (-1, 0), 9),
+            ("GRID", (0, 0), (-1, -1), 0.5, colors.HexColor("#d0d7e2")),
+            ("VALIGN", (0, 0), (-1, -1), "TOP"),
+            ("ALIGN", (-1, 1), (-1, -1), "CENTER"),
+            ("PADDING", (0, 0), (-1, -1), 4),
+        ]))
+        story.append(guide)
 
     story.append(Paragraph("Important Limitation", heading))
     limitation = (
@@ -1243,10 +1320,13 @@ elif page == "Assess Weld":
         img_col, res_col = st.columns([1, 1.25], gap="large")
         with img_col:
             show_html(f"""
-                <div class="scan"><img src="data:image/jpeg;base64,{image_b64(result["image"])}" alt="Assessed weld image">
-                <div class="grid-o"></div><div class="beam"></div><span class="lbl chip">Assessed image</span>
+                <div class="scan"><img src="data:image/jpeg;base64,{image_b64(result["marked_image"] if result.get("marked_image") is not None else result["image"])}" alt="Assessed weld image with suspect areas marked">
+                <div class="grid-o"></div><div class="beam"></div><span class="lbl chip">{"Suspect areas marked" if result.get("suspect_boxes") else "Assessed image"}</span>
                 <span class="res" style="background:{colour}">{display_label(cls)}</span></div>
             """)
+            if result.get("suspect_boxes"):
+                st.caption(f'Red boxes 1–{len(result["suspect_boxes"])}: areas where the defect checker found defect-like features, '
+                           "strongest first. Inspect them closely; they are not confirmed defect locations.")
             probs_sorted = sorted(result["probabilities"].items(), key=lambda kv: -kv[1])
             show_html(f"""
                 <div class="log" style="margin-top:12px">
@@ -1254,6 +1334,8 @@ elif page == "Assess Weld":
                   <b>&gt;</b> {result.get("n_views", 1)} views · 224 × 224 · RGB<br>
                   <b>&gt;</b> MobileNetV2 inference · 3 classes · views agree {result.get("agreement", 1)}/{result.get("n_views", 1)}<br>
                   <b>&gt;</b> model top class {display_label(result.get("raw_class", cls))}<br>
+                  {f'<b>&gt;</b> defect checker · bad {result["guard_p_bad"]:.1f}% · combined defect score {result["fused_score"]:.0f}/100<br>' if result.get("guard_p_bad") is not None else ""}
+                  {f'<b>&gt;</b> suspect areas marked · {len(result["suspect_boxes"])}<br>' if result.get("suspect_boxes") else ""}
                   <b>&gt;</b> final class <em>{display_label(cls)}</em> · {conf:.2f}%{" · defect-sensitive" if result.get("defect_sensitive") else ""}<br>
                   <b>&gt;</b> rubric · {len(result["scores"])} criteria · {result["total_score"]} / {result["max_mark"]}<br>
                   <b>&gt;</b> status · {result["confidence_status"].lower()} · instructor check required
@@ -1300,6 +1382,7 @@ elif page == "Assess Weld":
                 <div class="hud panel" style="margin-top:14px;height:100%">
                   <div class="k" style="margin-bottom:10px">How sure is the AI? · class probability</div>
                   <div class="rows">{bars}</div>
+                  {f'<div class="k" style="margin:14px 0 8px">Defect checker · 2nd model</div><div class="row"><span>Bad / defect</span><div class="track"><i style="width:{max(result["guard_p_bad"], 1.5):.1f}%;background:#F87171"></i></div><span class="v">{result["guard_p_bad"]:.1f}%</span></div>' if result.get("guard_p_bad") is not None else ""}
                   <div class="note" style="margin:12px 0 0">High ≥ 80% · Moderate 60–79% · Low &lt; 60% (instructor review strongly required).</div>
                 </div>
             """)
@@ -1315,6 +1398,14 @@ elif page == "Assess Weld":
                 </div>
             """)
 
+        if result.get("defect_guide"):
+            st.write("")
+            cards = "".join(
+                f'<div class="tile"><b>{n}</b><span>{what}</span><ul><li><b style="display:inline;font-size:14px;color:var(--arc2)">Likely cause:</b> {cause}</li>'
+                f'<li><b style="display:inline;font-size:14px;color:var(--good)">Fix:</b> {fix}</li></ul></div>'
+                for n, what, cause, fix in result["defect_guide"])
+            show_html(f'<div class="hud"><div class="k" style="margin-bottom:6px">Visual defect guide · check the marked areas for these</div>'
+                      f'<div class="grid g2">{cards}</div></div>')
         st.write("")
         with st.container(border=True):
             panel_heading("03", "Instructor verification")
@@ -1335,11 +1426,14 @@ elif page == "Assess Weld":
         else:
             st.success("Prediction confidence is relatively high. Instructor verification is still required for final marking.", icon=":material/verified:")
 
+        pdf_bytes = create_pdf_report(result).getvalue()
+        if os.environ.get("AIW_TEST_PDF"):  # automated test only: keep a copy of the report
+            Path(os.environ["AIW_TEST_PDF"]).write_bytes(pdf_bytes)
         d1, d2, d3, d4 = st.columns([1.2, 1.2, 1.2, 1.2])
         with d1:
             st.download_button(
                 label="PDF report",
-                data=create_pdf_report(result),
+                data=pdf_bytes,
                 file_name=f"AI_Welgrade_Report_{result['timestamp'].replace(':', '').replace(' ', '_')}.pdf",
                 mime="application/pdf",
                 type="primary",
@@ -1512,7 +1606,7 @@ elif page == "Learning Hub":
             <div class="grid g5">
               <div class="tile"><b>1 · Photo</b><span>Phone camera, webcam or file.</span></div>
               <div class="tile"><b>2 · 6 views</b><span>Full frame and two centre crops, each mirrored, at 224 × 224 px.</span></div>
-              <div class="tile"><b>3 · Model</b><span>MobileNetV2 transfer learning on real specimens.</span></div>
+              <div class="tile"><b>3 · Two models</b><span>PBS specimen model (Good/Moderate/Bad) plus a defect checker trained on ~2,000 public weld photos.</span></div>
               <div class="tile"><b>4 · Decision</b><span>Averaged probabilities; defect-sensitive check guards against passing bad welds.</span></div>
               <div class="tile"><b>5 · Rubric</b><span>Preliminary marks from class and confidence.</span></div>
             </div></div>
