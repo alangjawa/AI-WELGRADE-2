@@ -1,4 +1,4 @@
-# AI-WELGRADE 2.3
+# AI-WELGRADE 3.0
 
 AI-Based Visual Welding Assessment and Rubric Scoring System, with a new futuristic interface.
 
@@ -24,21 +24,40 @@ pip install -r requirements.txt
 streamlit run app.py
 ```
 
-## AI models (version 2.3)
+## AI models (version 3.0)
 
 | Model | File | What it does | Test result |
 |---|---|---|---|
 | PBS specimen model | mig_welding_lite_model.keras | Good / Moderate / Bad, 6 views of the photo | (original model) |
-| Defect checker | weld_defect_guard.keras | Good vs bad weld; combined with the PBS model into one defect score | 84% accuracy, AUC 0.94 |
-| Defect-type finder | weld_defect_types.keras | Scans the photo and names and marks porosity, spatter, undercut, burn-through, crack and lack of fusion / cold lap | 88% accuracy (crack weak: few examples) |
+| Defect checker | weld_defect_guard.keras | Good vs bad weld; combined with the PBS model into one defect score (the overall grade) | 84% accuracy on its own test set |
+| Defect gate | weld_defect_gate.keras | EfficientNetV2-B0, defect vs no defect; confirms each marked area | 89.3% accuracy, AUC 0.95 (1,578 unseen crops; the v2.3 checker scored 68.9% on the same crops) |
+| Defect-type finder | weld_defect_types.keras | EfficientNetV2-B0; names porosity, spatter, undercut, burn-through, crack, lack of fusion / cold lap and uneven bead / humping | 88.7% accuracy (2,053 unseen crops) |
 
-A defect is marked only when the defect-type finder and the defect checker agree. Marks are for the student and instructor to confirm on the real weld. Uneven bead, crater and misalignment are not detected by AI; they stay on the visual checklist.
+How marking works: the app first finds the weld bead, then scans only the bead and its toes. An area is marked only when the defect-type finder and the defect gate agree. Crack and burn-through are not marked on a weld graded Good. Marks are for the student and instructor to confirm on the real weld. Crater and misalignment are not detected by AI; they stay on the visual checklist. The finder misses about 4 in 10 undercuts.
+
+How the figures were measured: 45,100 labelled images from 14 datasets turned out to be only 3,557 different photos (many re-uploads). Duplicates were grouped first, then the photos were split 76/12/12 into train / validation / test, so no test photo, or any copy of it, was seen in training. Model choices were made on validation; the test set was used once.
+
+The overall grade still uses the v2.2 defect checker: on 15 instructor-graded PBS SMAW coupons it graded 11 correctly, against 9 for the new gate, which was trained on public data that has no "moderate" grade.
 
 ### Training data credits
 
-- WDD 3, by Weld defect Detection, Roboflow Universe, CC BY 4.0
-- welding defect, by Delvin, Roboflow Universe, CC BY 4.0
-- Welding Defect - Object Detection, by sukmaadhiwijaya, CC0
+Roboflow Universe, CC BY 4.0:
+- WDD 3, by Weld defect Detection (weld-defect-detection-onlal)
+- welding defect, by Delvin (delvin-9qaxw)
+- m, by welding-qdnjc
+- Welding Defects Classification, by test-vc3sn
+- weld-defect, by ikkj-ulyxs
+- Welding Defects, by welding-lcman
+- Welding Quality, by madhanml
+- weld, by rytra
+- weld defect, by 0-mrw3b
+- Welding_Defect_Detection, by nsit
+- Welding, by jakapat-w47lo
+- weld defects, by yolov8-daldb
+- welding, by test-bufiz
+
+CC0:
+- Welding Defect - Object Detection, by sukmaadhiwijaya
 
 The datasets are not stored in this repository; only the trained models are.
 
