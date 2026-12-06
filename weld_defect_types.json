@@ -6,106 +6,133 @@
     "undercut",
     "burn_through",
     "crack",
-    "lack_of_fusion"
+    "lack_of_fusion",
+    "uneven_bead"
   ],
-  "test_accuracy": 0.8802469135802469,
+  "test_accuracy": 0.887481734047735,
+  "test_balanced_accuracy": 0.8910929591903753,
+  "val_accuracy": 0.9027484143763214,
+  "arch": "EfficientNetV2-B0",
+  "test_images": 2053,
   "per_type": {
     "no_defect": {
-      "precision": 0.9832775919732442,
-      "recall": 0.8212290502793296,
-      "f1-score": 0.8949771689497716,
-      "support": 358.0
+      "precision": 0.7096018735362998,
+      "recall": 0.907185628742515,
+      "f1-score": 0.7963206307490145,
+      "support": 334.0
     },
     "porosity": {
-      "precision": 0.5396825396825397,
-      "recall": 0.9444444444444444,
-      "f1-score": 0.6868686868686869,
-      "support": 36.0
+      "precision": 0.9171597633136095,
+      "recall": 0.8857142857142857,
+      "f1-score": 0.9011627906976745,
+      "support": 350.0
     },
     "spatter": {
-      "precision": 0.8580441640378549,
-      "recall": 0.9066666666666666,
-      "f1-score": 0.8816855753646677,
-      "support": 300.0
+      "precision": 0.9011627906976745,
+      "recall": 0.8857142857142857,
+      "f1-score": 0.8933717579250721,
+      "support": 350.0
     },
     "undercut": {
-      "precision": 0.9714285714285714,
-      "recall": 1.0,
-      "f1-score": 0.9855072463768116,
-      "support": 34.0
+      "precision": 0.9512195121951219,
+      "recall": 0.6190476190476191,
+      "f1-score": 0.75,
+      "support": 189.0
     },
     "burn_through": {
-      "precision": 0.7857142857142857,
-      "recall": 0.9705882352941176,
-      "f1-score": 0.868421052631579,
-      "support": 34.0
+      "precision": 1.0,
+      "recall": 0.9905660377358491,
+      "f1-score": 0.995260663507109,
+      "support": 106.0
     },
     "crack": {
-      "precision": 0.25,
-      "recall": 0.3333333333333333,
-      "f1-score": 0.2857142857142857,
-      "support": 3.0
+      "precision": 0.9397590361445783,
+      "recall": 0.8914285714285715,
+      "f1-score": 0.9149560117302052,
+      "support": 350.0
     },
     "lack_of_fusion": {
-      "precision": 0.9,
-      "recall": 1.0,
-      "f1-score": 0.9473684210526315,
-      "support": 45.0
+      "precision": 0.8909090909090909,
+      "recall": 0.9671052631578947,
+      "f1-score": 0.9274447949526814,
+      "support": 152.0
+    },
+    "uneven_bead": {
+      "precision": 0.9954337899543378,
+      "recall": 0.9819819819819819,
+      "f1-score": 0.9886621315192744,
+      "support": 222.0
     }
   },
   "confusion_matrix": [
     [
-      294,
+      303,
+      8,
+      19,
+      2,
+      0,
+      1,
+      1,
+      0
+    ],
+    [
+      16,
+      310,
+      6,
+      0,
+      0,
+      12,
+      5,
+      1
+    ],
+    [
+      25,
+      4,
+      310,
+      0,
+      0,
+      4,
+      7,
+      0
+    ],
+    [
+      72,
+      0,
+      0,
+      117,
+      0,
+      0,
+      0,
+      0
+    ],
+    [
+      0,
+      0,
+      0,
+      0,
+      105,
+      0,
+      1,
+      0
+    ],
+    [
+      10,
+      16,
+      8,
+      4,
+      0,
+      312,
+      0,
+      0
+    ],
+    [
+      1,
+      0,
+      1,
+      0,
+      0,
       3,
-      43,
-      1,
-      9,
-      3,
-      5
-    ],
-    [
-      0,
-      34,
-      2,
-      0,
-      0,
-      0,
-      0
-    ],
-    [
-      2,
-      26,
-      272,
-      0,
-      0,
-      0,
-      0
-    ],
-    [
-      0,
-      0,
-      0,
-      34,
-      0,
-      0,
-      0
-    ],
-    [
-      1,
-      0,
-      0,
-      0,
-      33,
-      0,
-      0
-    ],
-    [
-      2,
-      0,
-      0,
-      0,
-      0,
-      1,
+      147,
       0
     ],
     [
@@ -115,92 +142,12 @@
       0,
       0,
       0,
-      45
+      4,
+      218
     ]
   ],
-  "sources": {
-    "wdd-3-g3lbk": {
-      "version": "3",
-      "classes": [
-        "Burn Through-BT",
-        "Contamination-CN",
-        "Lack of Fusion-LoF",
-        "Normal Weld Surface-NWS",
-        "Spatter-SR",
-        "Surface Crack-SC",
-        "Undercut-UC"
-      ],
-      "train": {
-        "spatter": 774,
-        "background": 2000,
-        "lack_of_fusion": 747,
-        "undercut": 720,
-        "burn_through": 786,
-        "crack": 114
-      },
-      "valid": {
-        "burn_through": 75,
-        "spatter": 89,
-        "background": 300,
-        "undercut": 86,
-        "crack": 11,
-        "lack_of_fusion": 59
-      },
-      "test": {
-        "undercut": 34,
-        "background": 174,
-        "burn_through": 34,
-        "lack_of_fusion": 45,
-        "spatter": 31,
-        "crack": 3
-      }
-    },
-    "welding-defect-9umix": {
-      "version": "1",
-      "classes": [
-        "bad weld",
-        "crack",
-        "good weld",
-        "porosity",
-        "spatter"
-      ],
-      "train": {
-        "spatter": 626,
-        "no_defect": 1163,
-        "porosity": 1185,
-        "crack": 6
-      },
-      "valid": {
-        "no_defect": 105,
-        "porosity": 152,
-        "spatter": 211,
-        "crack": 1
-      },
-      "test": {
-        "background": 66,
-        "spatter": 269,
-        "porosity": 36,
-        "no_defect": 47
-      }
-    },
-    "m-swo6d": {
-      "version": "1",
-      "classes": [
-        "crack",
-        "porosity",
-        "undercut"
-      ],
-      "train": {},
-      "valid": {},
-      "test": {
-        "background": 13
-      }
-    },
-    "cc0_good": {
-      "train": 118,
-      "valid": 97,
-      "test": 58
-    }
-  },
-  "attribution": "WDD 3 (Weld defect Detection), welding defect (Delvin), m (welding) - Roboflow Universe, CC BY 4.0; Welding Defect - Object Detection (sukmaadhiwijaya) - CC0"
+  "labelled_images": 45100,
+  "unique_photos": 3557,
+  "split": "by duplicate group (dHash, rotations/flips, Hamming<=5, plus Roboflow original filename): 76/12/12",
+  "attribution": "Roboflow Universe (CC BY 4.0): WDD 3 (weld-defect-detection-onlal), welding defect (delvin-9qaxw), m (welding-qdnjc), Welding Defects Classification (test-vc3sn), weld-defect (ikkj-ulyxs), Welding Defects (welding-lcman), Welding Quality (madhanml), weld (rytra), weld defect (0-mrw3b), Welding_Defect_Detection (nsit), Welding (jakapat-w47lo), weld defects (yolov8-daldb), welding (test-bufiz); Welding Defect - Object Detection (sukmaadhiwijaya, CC0)"
 }
