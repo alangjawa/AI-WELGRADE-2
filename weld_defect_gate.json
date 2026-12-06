@@ -1,0 +1,12 @@
+{
+  "threshold": 0.62,
+  "tta": true,
+  "test_accuracy": 0.8929024081115335,
+  "test_auc": 0.9506491002570693,
+  "val_accuracy": 0.8847133757961784,
+  "old_v22_test_accuracy": 0.6888466413181242,
+  "arch": "EfficientNetV2-B0",
+  "test_images": 1578,
+  "use": "window gate for defect-type marks (not the whole-photo grade)",
+  "attribution": "Roboflow Universe (CC BY 4.0): WDD 3 (weld-defect-detection-onlal), welding defect (delvin-9qaxw), m (welding-qdnjc), Welding Defects Classification (test-vc3sn), weld-defect (ikkj-ulyxs), Welding Defects (welding-lcman), Welding Quality (madhanml), weld (rytra), weld defect (0-mrw3b), Welding_Defect_Detection (nsit), Welding (jakapat-w47lo), weld defects (yolov8-daldb), welding (test-bufiz); Welding Defect - Object Detection (sukmaadhiwijaya, CC0)"
+}
