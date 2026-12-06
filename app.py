@@ -54,7 +54,7 @@ CLASS_NAMES_PATH = APP_DIR / "class_names.json"
 FEEDBACK_CSV = APP_DIR / "user_evaluation_cqi.csv"
 
 IMG_SIZE = (224, 224)
-APP_VERSION = "AI-WELGRADE 2.3"
+APP_VERSION = "AI-WELGRADE 3.0"
 
 APP_URL = "https://ai-welgrade.streamlit.app/"
 FORM_URL = "https://docs.google.com/forms/d/e/1FAIpQLSeCRriu80Pyo4lReS4_EvjOwczZJBIgp83hBwS7hMqpddbN5A/viewform"
@@ -301,8 +301,29 @@ if model is not None and GUARD_PATH.exists():
     except Exception:
         guard, GUARD_CFG = None, {}
 
-# Defect-type finder (v2.3): 7 classes (no defect + 6 defect types), trained on ~8,000 labelled
-# defect crops from public datasets (Roboflow Universe CC BY 4.0 + CC0). Scans the photo window by window.
+# Defect gate (v3.0): EfficientNetV2-B0, defect vs no defect, trained on 14 public weld datasets.
+# Used only to confirm each marked window; the whole-photo grade still uses the v2.2 defect checker,
+# which grades PBS SMAW coupons better (11/15 instructor-graded photos vs 9/15).
+GATE_PATH = APP_DIR / "weld_defect_gate.keras"
+GATE_CFG_PATH = APP_DIR / "weld_defect_gate.json"
+
+
+@st.cache_resource(show_spinner="Starting the defect gate...")
+def load_gate():
+    import tensorflow as tf
+    cfg = json.loads(GATE_CFG_PATH.read_text()) if GATE_CFG_PATH.exists() else {}
+    return tf.keras.models.load_model(GATE_PATH), cfg
+
+
+gate, GATE_CFG = None, {}
+if model is not None and GATE_PATH.exists():
+    try:
+        gate, GATE_CFG = load_gate()
+    except Exception:
+        gate, GATE_CFG = None, {}
+
+# Defect-type finder (v3.0): EfficientNetV2-B0, 8 classes (no defect + 7 defect types), trained on 14 public
+# weld datasets (Roboflow Universe CC BY 4.0 + CC0). Scans along the weld bead window by window.
 TYPES_PATH = APP_DIR / "weld_defect_types.keras"
 TYPES_CFG_PATH = APP_DIR / "weld_defect_types.json"
 
@@ -324,7 +345,7 @@ if model is not None and TYPES_PATH.exists():
 # Defect-type key -> name in the Learning Hub DEFECTS table
 TYPE_TO_DEFECT = {
     "porosity": "Porosity", "spatter": "Spatter", "undercut": "Undercut", "burn_through": "Burn-through",
-    "crack": "Crack", "lack_of_fusion": "Overlap / cold lap",
+    "crack": "Crack", "lack_of_fusion": "Overlap / cold lap", "uneven_bead": "Uneven bead / waviness",
 }
 
 
@@ -529,8 +550,15 @@ def run_assessment(image, student_name, company, welding_process, project_type, 
         try:
             # A weld graded Good must show a defect very clearly before it is marked.
             min_p = 0.85 if predicted_class == "good_weld" else weld_ai.TYPE_MIN_PROB
-            found = weld_ai.detect_defect_types(types_model, TYPES_CFG.get("types", []), image, min_prob=min_p,
-                                                guard=guard)
+            if gate is not None:
+                found = weld_ai.detect_defect_types(types_model, TYPES_CFG.get("types", []), image, min_prob=min_p,
+                                                    guard=gate, guard_min=GATE_CFG.get("threshold", 0.62))
+            else:
+                found = weld_ai.detect_defect_types(types_model, TYPES_CFG.get("types", []), image, min_prob=min_p,
+                                                    guard=guard)
+            if predicted_class == "good_weld":
+                # crack and burn-through fail a weld outright, so they cannot sit on a weld graded Good
+                found = [d for d in found if d[1] not in ("crack", "burn_through")]
         except Exception:
             found = []
     if found:
@@ -1671,7 +1699,7 @@ elif page == "Learning Hub":
             <div class="grid g5">
               <div class="tile"><b>1 · Photo</b><span>Phone camera, webcam or file.</span></div>
               <div class="tile"><b>2 · 6 views</b><span>Full frame and two centre crops, each mirrored, at 224 × 224 px.</span></div>
-              <div class="tile"><b>3 · Three models</b><span>PBS specimen model (Good/Moderate/Bad), a defect checker (~2,000 public weld photos) and a defect-type finder (~8,000 labelled defects) that names and marks porosity, spatter, undercut, burn-through, crack and cold lap.</span></div>
+              <div class="tile"><b>3 · Four models</b><span>PBS specimen model (Good/Moderate/Bad), a defect checker for the grade, plus a defect gate and a defect-type finder trained on 14 public weld datasets (45,100 labelled images, 3,557 unique photos). They find the weld bead, then name and mark porosity, spatter, undercut, burn-through, crack, cold lap and uneven bead.</span></div>
               <div class="tile"><b>4 · Decision</b><span>Averaged probabilities; defect-sensitive check guards against passing bad welds.</span></div>
               <div class="tile"><b>5 · Rubric</b><span>Preliminary marks from class and confidence.</span></div>
             </div></div>
@@ -1733,16 +1761,19 @@ elif page == "About":
           <tr><td><b>Input size</b></td><td>224 × 224 pixels, RGB</td></tr>
           <tr><td><b>Mode</b></td><td>Lite Mode visual classification</td></tr>
           <tr><td><b>Engine status</b></td><td>{"Online" if not MODEL_ERROR else "Offline: " + html.escape(MODEL_ERROR[:160])}</td></tr>
-          <tr><td><b>Defect checker</b></td><td>{"Online" if guard is not None else "Offline"} · MobileNetV2, good vs bad, test accuracy 84%</td></tr>
-          <tr><td><b>Defect-type finder</b></td><td>{"Online" if types_model is not None else "Offline"} · MobileNetV2, 7 classes (no defect, porosity, spatter, undercut, burn-through, crack, lack of fusion / cold lap), test accuracy {TYPES_CFG.get("test_accuracy", 0) * 100:.0f}%</td></tr>
+          <tr><td><b>Defect checker (grade)</b></td><td>{"Online" if guard is not None else "Offline"} · MobileNetV2, good vs bad, used in the overall grade</td></tr>
+          <tr><td><b>Defect gate (marks)</b></td><td>{"Online" if gate is not None else "Offline"} · EfficientNetV2-B0, defect vs no defect, test accuracy {GATE_CFG.get("test_accuracy", 0) * 100:.1f}% on {GATE_CFG.get("test_images", 0):,} unseen photo crops</td></tr>
+          <tr><td><b>Defect-type finder</b></td><td>{"Online" if types_model is not None else "Offline"} · EfficientNetV2-B0, 8 classes (no defect, porosity, spatter, undercut, burn-through, crack, lack of fusion / cold lap, uneven bead / humping), test accuracy {TYPES_CFG.get("test_accuracy", 0) * 100:.1f}% on {TYPES_CFG.get("test_images", 0):,} unseen photo crops</td></tr>
+          <tr><td><b>Where marks go</b></td><td>The weld bead is found first; only the bead and its toes are scanned</td></tr>
           <tr><td><b>Version</b></td><td>{APP_VERSION}</td></tr>
         </table></div>
     """)
     st.caption(
-        "Training data credits: WDD 3 (Weld defect Detection), welding defect (Delvin) — Roboflow Universe, CC BY 4.0; "
-        "Welding Defect - Object Detection (sukmaadhiwijaya) — CC0. The datasets are not included in this app; "
-        "only the trained models are. The defect-type finder cannot yet recognise uneven bead, crater or misalignment, "
-        "and crack detection is weak (few training examples).")
+        "Training data credits: " + TYPES_CFG.get("attribution", "Roboflow Universe weld datasets (CC BY 4.0) and "
+        "Welding Defect - Object Detection (sukmaadhiwijaya, CC0)") + ". The datasets are not included in this app; "
+        "only the trained models are. Photos were de-duplicated and split by photo, so test figures come from photos "
+        "the models never saw. The defect-type finder cannot yet recognise crater or misalignment, and it misses "
+        "about 4 in 10 undercuts.")
 
     section("Important limitation", None, "Read before use")
     show_html("""
