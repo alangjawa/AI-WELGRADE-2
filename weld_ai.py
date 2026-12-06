@@ -244,22 +244,66 @@ def _scan_windows(W, H, bead):
     return [(max(0, x0), max(0, y0), min(W, x1), min(H, y1)) for x0, y0, x1, y1 in dict.fromkeys(boxes)]
 
 
-def detect_defect_types(types_model, types, image, max_marks=5, min_prob=TYPE_MIN_PROB, guard=None,
+# Spatter is checked only in the heat-affected zone (HAZ): about 20 mm either side of the weld.
+# A photo has no ruler, so the bead is the scale: a typical SMAW cap is about 10 mm wide,
+# so 20 mm is about 2 bead widths from each bead edge. Spatter further out is ignored.
+HAZ_MM = 20
+BEAD_MM = 10
+SPATTER_MIN = 0.80
+MAX_SPATTER_AREAS = 3
+
+
+def haz_zone(image, bead=None):
+    """(axis, lo, hi, start, end) of the HAZ band in pixels (bead edges +- 20 mm), or None."""
+    bead = bead if bead is not None else find_bead(image)
+    if bead is None:
+        return None
+    axis, lo, hi, start, end = bead
+    W, H = image.size
+    bw = max(hi - lo, 0.03 * min(W, H))
+    haz = bw * HAZ_MM / BEAD_MM
+    across = W if axis == "x" else H
+    return axis, max(0.0, lo - haz), min(float(across), hi + haz), start, end
+
+
+def _haz_windows(W, H, bead, zone):
+    """Small windows covering the HAZ band (for spatter)."""
+    axis, lo, hi, start, end = bead
+    _, z0, z1, _, _ = zone
+    short = min(W, H)
+    side = int(np.clip(1.5 * (hi - lo), 0.08 * short, 0.16 * short))
+    side = max(40, side)
+    step = max(12, side // 2)
+    boxes = []
+    for a in range(int(z0), max(int(z0), int(z1) - side) + 1, step):
+        for t in range(int(start), max(int(start), int(end) - side) + 1, step):
+            boxes.append((a, t, a + side, t + side) if axis == "x" else (t, a, t + side, a + side))
+    return [(max(0, x0), max(0, y0), min(W, x1), min(H, y1)) for x0, y0, x1, y1 in boxes]
+
+
+def _classify(types_model, guard, img, windows):
+    batch = np.stack([np.asarray(img.crop(box).resize(IMG_SIZE)) for box in windows])
+    probs = types_model.predict(batch, verbose=0, batch_size=32)
+    g = guard.predict(batch, verbose=0, batch_size=32).ravel() if guard is not None else np.ones(len(windows))
+    return probs, g
+
+
+def detect_defect_types(types_model, types, image, max_marks=6, min_prob=TYPE_MIN_PROB, guard=None,
                         guard_min=GUARD_MIN):
-    """Find the weld bead, scan it with overlapping windows (two sizes) and classify each window into a
-    defect type. A window is kept only when the type finder is sure it shows a defect and, if a defect
-    checker is given, the checker also rates that window as defective (two independent models must agree).
+    """Find the weld bead and scan it with overlapping windows (two sizes); classify each window into a
+    defect type. Spatter is looked for separately in the HAZ (bead edges +- 20 mm) with smaller windows;
+    the strongest non-overlapping spatter spots are marked. A window counts only when the type finder is sure it shows a defect and,
+    if a defect checker is given, the checker also rates that window as defective (two models must agree).
     Returns [(box, type_key, probability)], strongest first."""
     img = image.convert("RGB")
     W, H = img.size
-    windows = _scan_windows(W, H, find_bead(img))
-    crops = [np.asarray(img.crop(box).resize(IMG_SIZE)) for box in windows]
-    if not crops:
+    bead = find_bead(img)
+    windows = _scan_windows(W, H, bead)
+    if not windows:
         return []
-    batch = np.stack(crops)
-    probs = types_model.predict(batch, verbose=0, batch_size=32)
-    g = guard.predict(batch, verbose=0, batch_size=32).ravel() if guard is not None else np.ones(len(crops))
     no_def = types.index("no_defect") if "no_defect" in types else None
+    sp = types.index("spatter") if "spatter" in types else None
+    probs, g = _classify(types_model, guard, img, windows)
     dets = []
     for box, p, gb in zip(windows, probs, g):
         if gb < guard_min:
@@ -271,6 +315,8 @@ def detect_defect_types(types_model, types, image, max_marks=5, min_prob=TYPE_MI
         else:
             p_nd = 0
         k = int(np.argmax(p))
+        if bead is not None and k == sp:
+            continue  # spatter comes from the HAZ scan below
         if p[k] >= max(min_prob, TYPE_MIN_BY_TYPE.get(types[k], 0)) and p_nd < 0.3:
             dets.append((box, types[k], float(p[k])))
     out, per_type = [], {}
@@ -278,11 +324,41 @@ def detect_defect_types(types_model, types, image, max_marks=5, min_prob=TYPE_MI
         if per_type.get(d[1], 0) < 3:
             per_type[d[1]] = per_type.get(d[1], 0) + 1
             out.append(d)
-    return out[:max_marks]
+    out = out[:max_marks - (MAX_SPATTER_AREAS if bead is not None and sp is not None else 0)]
+
+    if bead is not None and sp is not None:
+        zone = haz_zone(img, bead)
+        hw = _haz_windows(W, H, bead, zone)
+        if hw:
+            hp, hg = _classify(types_model, guard, img, hw)
+            hits = []
+            for box, p, gb in zip(hw, hp, hg):
+                p_nd = p[no_def] if no_def is not None else 0
+                if gb >= guard_min and p[sp] >= max(SPATTER_MIN, min_prob) and p_nd < 0.3:
+                    hits.append((box, float(p[sp])))
+            # small separate boxes on the strongest spatter spots (no box may overlap another)
+            kept = []
+            for box, prob in sorted(hits, key=lambda h: -h[1]):
+                if all(box[2] <= k[0] or k[2] <= box[0] or box[3] <= k[1] or k[3] <= box[1] for k, _ in kept):
+                    kept.append((box, prob))
+                if len(kept) == MAX_SPATTER_AREAS:
+                    break
+            out += [(box, "spatter", prob) for box, prob in kept]
+    return sorted(out, key=lambda d: -d[2])[:max_marks]
 
 
-def draw_defect_types(image, dets, colour=(248, 113, 113)):
-    """Copy of the photo with numbered, named boxes around detected defect types."""
+def _dashed(d, p0, p1, colour, width, dash=18):
+    (x0, y0), (x1, y1) = p0, p1
+    n = max(1, int(max(abs(x1 - x0), abs(y1 - y0)) / dash))
+    for i in range(0, n, 2):
+        a, b = i / n, min(1, (i + 1) / n)
+        d.line([(x0 + (x1 - x0) * a, y0 + (y1 - y0) * a), (x0 + (x1 - x0) * b, y0 + (y1 - y0) * b)],
+               fill=colour, width=width)
+
+
+def draw_defect_types(image, dets, colour=(248, 113, 113), show_haz=True):
+    """Copy of the photo with numbered, named boxes around detected defect types,
+    and dashed lines at the HAZ limits (bead edges +- 20 mm) where spatter is checked."""
     img = image.convert("RGB").copy()
     W, H = img.size
     d = ImageDraw.Draw(img, "RGBA")
@@ -291,6 +367,25 @@ def draw_defect_types(image, dets, colour=(248, 113, 113)):
         font = ImageFont.truetype("DejaVuSans-Bold.ttf", max(14, int(min(W, H) / 30)))
     except Exception:
         font = ImageFont.load_default()
+    zone = haz_zone(img) if show_haz else None
+    if zone is not None:
+        axis, z0, z1, start, end = zone
+        hc = (250, 204, 21, 220)
+        for z in (z0, z1):
+            if axis == "x":
+                _dashed(d, (z, start), (z, end), hc, max(2, lw // 2))
+            else:
+                _dashed(d, (start, z), (end, z), hc, max(2, lw // 2))
+        try:
+            sfont = ImageFont.truetype("DejaVuSans.ttf", max(12, int(min(W, H) / 40)))
+        except Exception:
+            sfont = font
+        tag = f" HAZ ±{HAZ_MM} mm "
+        tx, ty = (z1 + lw, start + lw) if axis == "x" else (start + lw, z1 + lw)
+        tb = d.textbbox((0, 0), tag, font=sfont)
+        tx, ty = min(tx, W - (tb[2] - tb[0]) - lw), min(ty, H - (tb[3] - tb[1]) - lw)
+        d.rectangle([tx, ty, tx + tb[2] - tb[0], ty + tb[3] - tb[1] + lw], fill=(0, 0, 0, 150))
+        d.text((tx, ty - tb[1]), tag, fill=hc, font=sfont)
     for n, ((x0, y0, x1, y1), t, p) in enumerate(dets, start=1):
         d.rectangle([x0, y0, x1, y1], outline=colour + (255,), width=lw, fill=colour + (30,))
         tag = f" {n} {TYPE_LABELS.get(t, t)} {p * 100:.0f}% "
