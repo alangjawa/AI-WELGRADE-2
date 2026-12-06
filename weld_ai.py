@@ -1,4 +1,5 @@
-"""AI-WELGRADE analysis engine (v2.3: adds the defect-type finder, detect_defect_types).
+"""AI-WELGRADE analysis engine (v3.0: finds the weld bead and scans only the bead for defect types;
+v2.3 added the defect-type finder, detect_defect_types).
 
 - Original model: MobileNetV2, 3 classes (good / moderate / bad), trained on PBS specimens.
 - Defect checker: MobileNetV2, good vs bad, trained on ~2,000 public weld photos
@@ -86,7 +87,8 @@ def suspect_areas(guard, image, max_boxes=4):
     each with a strength 0-1, plus the heat map (7 x 7, 0-1)."""
     import tensorflow as tf
 
-    base = next(l for l in guard.layers if l.name.startswith("mobilenetv2"))
+    # the pretrained backbone (MobileNetV2 or EfficientNetV2), nested as a model inside the guard
+    base = next(l for l in guard.layers if isinstance(l, tf.keras.Model) and l.name != "augmentation")
     rescale = next(l for l in guard.layers if isinstance(l, tf.keras.layers.Rescaling))
     gap = next(l for l in guard.layers if isinstance(l, tf.keras.layers.GlobalAveragePooling2D))
     dense = guard.layers[-1]
@@ -129,17 +131,24 @@ def suspect_areas(guard, image, max_boxes=4):
                 boxes.append(((min(cols) / gw * W, min(rows) / gh * H,
                                (max(cols) + 1) / gw * W, (max(rows) + 1) / gh * H), strength))
     boxes.sort(key=lambda b: -b[1])
+    bead = find_bead(img)
+    if bead is not None:
+        # keep only suspect areas that touch the weld bead or its toes
+        axis, lo, hi, start, end = bead
+        m = 0.75 * (hi - lo)
+        k = 0 if axis == "x" else 1
+        boxes = [b for b in boxes if b[0][k] < hi + m and b[0][k + 2] > lo - m]
     return boxes[:max_boxes], cam
 
 
 TYPE_LABELS = {
     "porosity": "Porosity", "spatter": "Spatter", "undercut": "Undercut", "burn_through": "Burn-through",
-    "crack": "Crack", "lack_of_fusion": "Lack of fusion / cold lap",
+    "crack": "Crack", "lack_of_fusion": "Lack of fusion / cold lap", "uneven_bead": "Uneven bead / humping",
 }
 TYPE_MIN_PROB = 0.60
 # Types the finder is less precise on (test precision: crack 0.25, porosity 0.54, burn-through 0.79)
 # must be much more certain before they are marked.
-TYPE_MIN_BY_TYPE = {"crack": 0.97, "porosity": 0.90, "burn_through": 0.90}
+TYPE_MIN_BY_TYPE = {"crack": 0.99, "porosity": 0.90, "burn_through": 0.90}
 
 
 def _nms(dets, iou_max=0.3):
@@ -159,23 +168,92 @@ def _nms(dets, iou_max=0.3):
 GUARD_MIN = 0.60  # the defect checker must also call the window defective
 
 
+def _smooth(p, frac=0.04):
+    k = max(3, int(len(p) * frac)) | 1
+    return np.convolve(p, np.ones(k) / k, mode="same")
+
+
+def find_bead(image, size=320):
+    """Locate a straight weld bead (running vertically or horizontally) from its ripple texture.
+    Returns (axis, lo, hi, start, end) in original pixels: axis "x" = the bead runs top to bottom and
+    spans columns lo..hi, from row start to row end (axis "y" = the same, turned 90 degrees).
+    Returns None when no clear bead is found (then the whole photo is scanned)."""
+    from PIL import ImageFilter
+    gray = image.convert("L")
+    W, H = gray.size
+    sc = size / max(W, H)
+    small = gray.resize((max(8, int(W * sc)), max(8, int(H * sc))))
+    a = np.asarray(small, dtype="float32")
+    tex = np.abs(a - np.asarray(small.filter(ImageFilter.GaussianBlur(3)), dtype="float32"))
+    h, w = tex.shape
+    mh, mw = int(h * 0.08), int(w * 0.08)  # ignore the photo border (hands, bench edges)
+    core = tex[mh:h - mh, mw:w - mw]
+    best = None
+    for axis, prof, off in (("x", core.mean(0), mw), ("y", core.mean(1), mh)):
+        p = _smooth(prof)
+        base = float(np.median(p))
+        i = int(np.argmax(p))
+        contrast = (p[i] - base) / (base + 1e-6)
+        half = base + 0.5 * (p[i] - base)
+        lo = hi = i
+        while lo > 0 and p[lo - 1] >= half:
+            lo -= 1
+        while hi < len(p) - 1 and p[hi + 1] >= half:
+            hi += 1
+        if best is None or contrast > best[0]:
+            best = (contrast, axis, lo + off, hi + 1 + off, (hi - lo + 1) / len(p))
+    contrast, axis, lo, hi, width = best
+    if contrast < 0.6 or width > 0.45:
+        return None
+    # along the bead: keep the stretch where the band is clearly textured (stops at the plate ends)
+    band = tex[:, lo:hi] if axis == "x" else tex[lo:hi, :].T
+    along = _smooth(band.mean(1), 0.03)
+    on = np.where(along >= 0.45 * np.percentile(along, 90))[0]
+    start, end = (int(on.min()), int(on.max()) + 1) if len(on) else (0, len(along))
+    return axis, lo / sc, hi / sc, start / sc, end / sc
+
+
+def _scan_windows(W, H, bead):
+    """Square windows: along the bead when one is found, otherwise over the whole photo."""
+    boxes = []
+    if bead is None:
+        for frac in (0.22, 0.38):
+            side = max(48, int(min(W, H) * frac))
+            step = max(16, side // 2)
+            for y in range(0, max(1, H - side) + 1, step):
+                for x in range(0, max(1, W - side) + 1, step):
+                    boxes.append((x, y, min(W, x + side), min(H, y + side)))
+        return boxes
+    axis, lo, hi, start, end = bead
+    across = W if axis == "x" else H
+    length = H if axis == "x" else W
+    bw = hi - lo
+    centre = (lo + hi) / 2
+    short = min(W, H)
+    base_side = int(np.clip(2.2 * bw, 0.12 * short, 0.40 * short))
+    for side in (base_side, int(min(short, base_side * 1.6))):
+        side = max(48, side)
+        step = max(16, side // 2)
+        a0 = int(np.clip(centre - side / 2, 0, max(0, across - side)))
+        first = int(np.clip(start - side / 4, 0, max(0, length - side)))
+        last = int(np.clip(end - side * 3 / 4, first, max(0, length - side)))
+        for t in range(first, last + 1, step):
+            boxes.append((a0, t, a0 + side, t + side) if axis == "x" else (t, a0, t + side, a0 + side))
+        # make sure the far end of the bead is covered
+        boxes.append((a0, last, a0 + side, last + side) if axis == "x" else (last, a0, last + side, a0 + side))
+    return [(max(0, x0), max(0, y0), min(W, x1), min(H, y1)) for x0, y0, x1, y1 in dict.fromkeys(boxes)]
+
+
 def detect_defect_types(types_model, types, image, max_marks=5, min_prob=TYPE_MIN_PROB, guard=None,
                         guard_min=GUARD_MIN):
-    """Scan the photo with overlapping windows (two sizes) and classify each window into a defect type.
-    A window is kept only when the type finder is sure it shows a defect and, if a defect checker is
-    given, the checker also rates that window as defective (two independent models must agree).
+    """Find the weld bead, scan it with overlapping windows (two sizes) and classify each window into a
+    defect type. A window is kept only when the type finder is sure it shows a defect and, if a defect
+    checker is given, the checker also rates that window as defective (two independent models must agree).
     Returns [(box, type_key, probability)], strongest first."""
     img = image.convert("RGB")
     W, H = img.size
-    windows, crops = [], []
-    for frac in (0.22, 0.38):
-        side = max(48, int(min(W, H) * frac))
-        step = max(16, side // 2)
-        for y in range(0, max(1, H - side) + 1, step):
-            for x in range(0, max(1, W - side) + 1, step):
-                box = (x, y, min(W, x + side), min(H, y + side))
-                windows.append(box)
-                crops.append(np.asarray(img.crop(box).resize(IMG_SIZE)))
+    windows = _scan_windows(W, H, find_bead(img))
+    crops = [np.asarray(img.crop(box).resize(IMG_SIZE)) for box in windows]
     if not crops:
         return []
     batch = np.stack(crops)
