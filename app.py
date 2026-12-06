@@ -16,7 +16,15 @@ import html
 import io
 import json
 import os
-from datetime import datetime
+from datetime import datetime, timedelta, timezone
+
+# The online server runs on UTC; inspections are in Malaysia, so every time shown or saved uses
+# Malaysia time (UTC+8, no daylight saving).
+MYT = timezone(timedelta(hours=8), "MYT")
+
+
+def now_local():
+    return datetime.now(MYT)
 from pathlib import Path
 
 import numpy as np
@@ -602,7 +610,7 @@ def run_assessment(image, student_name, company, welding_process, project_type, 
         "max_mark": max_mark,
         "percentage": percentage,
         "feedback": get_feedback(predicted_class),
-        "timestamp": datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+        "timestamp": now_local().strftime("%Y-%m-%d %H:%M:%S")
     }
 
 
@@ -800,7 +808,7 @@ def create_pdf_report(result):
     header = Table([[
         [Paragraph("AI-WELGRADE Assessment Report", white_title),
          Paragraph("AI-Based Visual Welding Assessment and Rubric Scoring System", white_small)],
-        Paragraph(datetime.now().strftime("%d %b %Y, %H:%M"), ParagraphStyle("D", parent=white_small, alignment=2))
+        Paragraph(now_local().strftime("%d %b %Y, %H:%M"), ParagraphStyle("D", parent=white_small, alignment=2))
     ]], colWidths=[width * 0.72, width * 0.28])
     header.setStyle(TableStyle([
         ("BACKGROUND", (0, 0), (-1, -1), colors.HexColor(NAVY)),
@@ -1028,7 +1036,7 @@ def retraining_zip():
         for r in st.session_state["history"]:
             label = verified_label(r)
             folder = label if label else "unverified"
-            name = f'{folder}/weld_{datetime.now():%Y%m%d}_{r["No."]:03d}.jpg'
+            name = f'{folder}/weld_{now_local():%Y%m%d}_{r["No."]:03d}.jpg'
             z.writestr(name, r["_jpeg"])
             rows.append({"file": name, "instructor_label": label or "", "ai_class": r["_class"],
                          "model_class": r["Model class"], "confidence": r["Confidence %"]})
@@ -1605,11 +1613,11 @@ elif page == "Dashboard":
         c1, c3, c2 = st.columns([1.2, 1.4, 1.2])
         with c1:
             st.download_button("Download table (CSV)", df.to_csv(index=False).encode("utf-8"),
-                               file_name=f"AI_Welgrade_session_{datetime.now():%Y%m%d_%H%M}.csv",
+                               file_name=f"AI_Welgrade_session_{now_local():%Y%m%d_%H%M}.csv",
                                mime="text/csv", type="primary", icon=":material/table_view:", width="stretch")
         with c3:
             st.download_button("Retraining pack (ZIP)", retraining_zip(),
-                               file_name=f"AI_Welgrade_retraining_{datetime.now():%Y%m%d_%H%M}.zip",
+                               file_name=f"AI_Welgrade_retraining_{now_local():%Y%m%d_%H%M}.zip",
                                mime="application/zip", icon=":material/model_training:", width="stretch")
         with c2:
             if st.button("Clear session", icon=":material/delete_sweep:", width="stretch"):
