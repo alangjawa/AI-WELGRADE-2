@@ -62,7 +62,7 @@ CLASS_NAMES_PATH = APP_DIR / "class_names.json"
 FEEDBACK_CSV = APP_DIR / "user_evaluation_cqi.csv"
 
 IMG_SIZE = (224, 224)
-APP_VERSION = "AI-WELGRADE 3.1"
+APP_VERSION = "AI-WELGRADE 3.2"
 
 APP_URL = "https://ai-welgrade.streamlit.app/"
 FORM_URL = "https://docs.google.com/forms/d/e/1FAIpQLSeCRriu80Pyo4lReS4_EvjOwczZJBIgp83hBwS7hMqpddbN5A/viewform"
@@ -589,10 +589,22 @@ def run_assessment(image, student_name, company, welding_process, project_type, 
                 # v3.1: the lecturer-trained marker finds spatter / lack of fusion / uneven bead / undercut;
                 # the old finder is kept only for the types the lecturers have not marked yet, and only on
                 # welds not graded Good (on Good welds it gave false marks in the PBS test).
+                # v3.2: plus the spatter-spot finder (round spatter balls / pits beside the bead). On a weld graded
+                # Good only the clearest spatter is marked (at most 2 marks); other types would contradict the grade.
+                good = predicted_class == "good_weld"
                 new = weld_ai.detect_defect_marks(types_model, marks_head, MARKS_CFG, image)
-                keep = set(MARKS_CFG.get("old_finder_types", [])) if predicted_class != "good_weld" else set()
+                if good:
+                    new = [d for d in new if d[1] == "spatter" and d[2] >= float(MARKS_CFG.get("good_threshold", 0.98))]
+                try:
+                    spots = weld_ai.detect_spatter_spots(image, min_score=float(MARKS_CFG.get(
+                        "spot_min_good" if good else "spot_min", 20 if good else 15)), max_boxes=2 if good else 4)
+                except Exception:
+                    spots = []
+                new = new + [s for s in spots if not any(weld_ai.overlaps(s[0], n[0]) for n in new)]
+                keep = set(MARKS_CFG.get("old_finder_types", [])) if not good else set()
                 old = [d for d in found if d[1] in keep and not any(weld_ai.overlaps(d[0], n[0]) for n in new)]
-                found = sorted(new + old, key=lambda d: -d[2])[:int(MARKS_CFG.get("max_marks", 6))]
+                limit = int(MARKS_CFG.get("max_marks_good", 2)) if good else int(MARKS_CFG.get("max_marks", 6))
+                found = sorted(new + old, key=lambda d: -d[2])[:limit]
         except Exception:
             found = []
     if found:
@@ -1798,7 +1810,7 @@ elif page == "About":
           <tr><td><b>Defect checker (grade)</b></td><td>{"Online" if guard is not None else "Offline"} · MobileNetV2, good vs bad, used in the overall grade</td></tr>
           <tr><td><b>Defect gate (marks)</b></td><td>{"Online" if gate is not None else "Offline"} · EfficientNetV2-B0, defect vs no defect, test accuracy {GATE_CFG.get("test_accuracy", 0) * 100:.1f}% on {GATE_CFG.get("test_images", 0):,} unseen photo crops</td></tr>
           <tr><td><b>Defect-type finder</b></td><td>{"Online" if types_model is not None else "Offline"} · EfficientNetV2-B0, 8 classes (no defect, porosity, spatter, undercut, burn-through, crack, lack of fusion / cold lap, uneven bead / humping), test accuracy {TYPES_CFG.get("test_accuracy", 0) * 100:.1f}% on {TYPES_CFG.get("test_images", 0):,} unseen photo crops</td></tr>
-          <tr><td><b>Lecturer-trained marker (v3.1)</b></td><td>{"Online" if marks_head is not None else "Offline"} · layer on the type finder retrained on PBS lecturers&#39; red-box marks (spatter, lack of fusion, uneven bead, undercut). Fair test on 20 PBS photos, one coupon left out: finds 30 of 62 lecturer boxes (v3.0: 10), 46 of 52 marks on a lecturer box, no false marks on 8 good welds (v3.0: 10)</td></tr>
+          <tr><td><b>Lecturer-trained marker (v3.2)</b></td><td>{"Online" if marks_head is not None else "Offline"} · layer on the type finder retrained on PBS lecturers&#39; red-box marks (spatter, lack of fusion, uneven bead, undercut) + a spatter-spot finder for round spatter balls beside the bead. On a weld graded Good only the clearest spatter is marked (at most 2). Fair test on 26 PBS photos (81 lecturer boxes), one coupon left out: finds 37 of 81 boxes (v3.0: 14), 58 of 77 marks on a lecturer box; 7 marks on 8 good welds (v3.0: 10)</td></tr>
           <tr><td><b>Where marks go</b></td><td>The weld bead is found first; only the bead and its toes are scanned</td></tr>
           <tr><td><b>Version</b></td><td>{APP_VERSION}</td></tr>
         </table></div>
