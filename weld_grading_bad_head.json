@@ -1,0 +1,17 @@
+{
+ "method": "Current app + retrained 'bad' detector",
+ "correct": 43,
+ "n": 55,
+ "current_app_correct": 40,
+ "thresholds": {
+  "good_max": 0.49000000000000027,
+  "bad_min": 0.7400000000000004
+ },
+ "hybrid_bad": 0.7,
+ "classes": [
+  "good",
+  "moderate",
+  "bad"
+ ],
+ "features": "GAP of mig_welding_lite_model + weld_defect_guard on crops"
+}
