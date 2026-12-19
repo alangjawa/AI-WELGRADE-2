@@ -66,3 +66,4 @@ The datasets are not stored in this repository; only the trained models are. The
 ## Limitation
 
 AI-WELGRADE performs external visual image classification only. It does not assess internal penetration, internal fusion, metallurgical properties or weld strength. Every score is preliminary and must be verified by an instructor.
+
