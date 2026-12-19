@@ -347,6 +347,57 @@ def detect_defect_types(types_model, types, image, max_marks=6, min_prob=TYPE_MI
     return sorted(out, key=lambda d: -d[2])[:max_marks]
 
 
+# v3.1 defect marker: a small layer on top of the type finder, retrained on the lecturers' own red-box marks on
+# PBS coupons (spatter, incomplete weld = lack of fusion, uneven bead, undercut) + augmented copies.
+# Fair test (one coupon left out at a time, 20 PBS photos, 62 lecturer boxes): finds 30/62 boxes (old 10/62),
+# 46/52 marks on a lecturer box (old 17/21), 0 false marks on 8 good welds (old 10).
+_EMBEDDERS = {}
+
+
+def overlaps(a, b, frac=0.3):
+    """True when boxes a and b share more than frac of the smaller box."""
+    inter = max(0, min(a[2], b[2]) - max(a[0], b[0])) * max(0, min(a[3], b[3]) - max(a[1], b[1]))
+    small = min((a[2] - a[0]) * (a[3] - a[1]), (b[2] - b[0]) * (b[3] - b[1]))
+    return small > 0 and inter > frac * small
+
+
+def _types_embedder(types_model):
+    key = id(types_model)
+    if key not in _EMBEDDERS:
+        import tensorflow as tf
+        gap = [l for l in types_model.layers if isinstance(l, tf.keras.layers.GlobalAveragePooling2D)][-1]
+        _EMBEDDERS[key] = tf.keras.Model(types_model.inputs, gap.output)
+    return _EMBEDDERS[key]
+
+
+def detect_defect_marks(types_model, head, cfg, image):
+    """Scan the bead + HAZ windows and mark the defects the lecturer-trained layer is sure about.
+    head = dict(mu, sd, W, b) from weld_defect_marks_head.npz, cfg = weld_defect_marks_head.json.
+    Returns [(box, type_key, probability)], strongest first."""
+    img = image.convert("RGB")
+    W, H = img.size
+    bead = find_bead(img)
+    windows = _scan_windows(W, H, bead)
+    if bead is not None:
+        windows += _haz_windows(W, H, bead, haz_zone(img, bead))
+    if not windows:
+        return []
+    batch = np.stack([np.asarray(img.crop(box).resize(IMG_SIZE), dtype="float32") for box in windows])
+    E = _types_embedder(types_model).predict(batch, verbose=0, batch_size=32)
+    z = ((E - head["mu"]) / head["sd"]) @ head["W"] + head["b"]
+    z -= z.max(1, keepdims=True)
+    P = np.exp(z)
+    P /= P.sum(1, keepdims=True)
+    classes = cfg["classes"]
+    thr = float(cfg.get("threshold", 0.95))
+    dets = []
+    for box, p in zip(windows, P):
+        k = int(np.argmax(p[1:])) + 1
+        if p[k] >= thr:
+            dets.append((box, classes[k], float(p[k])))
+    return _nms(dets)[:int(cfg.get("max_marks", 6))]
+
+
 def _dashed(d, p0, p1, colour, width, dash=18):
     (x0, y0), (x1, y1) = p0, p1
     n = max(1, int(max(abs(x1 - x0), abs(y1 - y0)) / dash))
