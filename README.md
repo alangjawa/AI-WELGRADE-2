@@ -1,4 +1,4 @@
-# AI-WELGRADE 3.2
+# AI-WELGRADE 3.3
 
 AI-Based Visual Welding Assessment and Rubric Scoring System, with a new futuristic interface.
 
@@ -24,12 +24,13 @@ pip install -r requirements.txt
 streamlit run app.py
 ```
 
-## AI models (version 3.2)
+## AI models (version 3.3)
 
 | Model | File | What it does | Test result |
 |---|---|---|---|
 | PBS specimen model | mig_welding_lite_model.keras | Good / Moderate / Bad, 6 views of the photo | (original model) |
 | Defect checker | weld_defect_guard.keras | Good vs bad weld; combined with the PBS model into one defect score (the overall grade) | 84% accuracy on its own test set |
+| Retrained 'bad' detector (new in 3.3) | weld_grading_bad_head.npz / .json | Grading layer on the PBS specimen model + defect checker features, retrained on the laptop from PBS lecturer-graded coupons (the photos are not in this repo); reports Bad when it is at least 70% sure | Fair test, one coupon left out at a time, 55 PBS photos: 43/55 correct grades (78%) vs 40/55 (73%) without it |
 | Defect gate | weld_defect_gate.keras | EfficientNetV2-B0, defect vs no defect; confirms each marked area | 89.3% accuracy, AUC 0.95 (1,578 unseen crops; the v2.3 checker scored 68.9% on the same crops) |
 | Defect-type finder | weld_defect_types.keras | EfficientNetV2-B0; names porosity, spatter, undercut, burn-through, crack, lack of fusion / cold lap and uneven bead / humping | 88.7% accuracy (2,053 unseen crops) |
 | Lecturer-trained marker (3.1, updated in 3.2) | weld_defect_marks_head.npz / .json | Small layer on the type finder, retrained on PBS lecturers' red-box marks (spatter, lack of fusion / incomplete weld, uneven bead, undercut) plus augmented copies (rotate, shear, flip, contrast, sharpness, brightness, colour tone); 3.2 adds a spatter-spot finder (round spatter balls / pits beside the bead, found by shape on the steel plate only) | Fair test, one coupon left out at a time, 26 PBS photos with 81 lecturer boxes: finds 37 boxes (3.0: 14), 58 of 77 marks on a lecturer box; on 8 good welds 7 marks, at most 2 per weld (3.0: 10) |
