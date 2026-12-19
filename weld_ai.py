@@ -522,6 +522,47 @@ def detect_spatter_spots(image, min_score=12.0, max_boxes=4):
     return [d[:3] for d in out[:max_boxes]]
 
 
+# v3.3 retrained 'bad' detector (from the laptop auto-retrain, PBS coupons): a small layer on the GAP features of
+# the PBS specimen model + the defect checker, averaged over 32 random crops. When it gives P(bad) >= 0.70 the weld
+# is reported Bad. Fair test (one coupon left out at a time, 55 PBS photos): 43/55 vs 40/55 without it.
+def _gap_model(m):
+    key = ("gap", id(m))
+    if key not in _EMBEDDERS:
+        import tensorflow as tf
+        gap = [l for l in m.layers if isinstance(l, tf.keras.layers.GlobalAveragePooling2D)][-1]
+        _EMBEDDERS[key] = tf.keras.Model(m.inputs, gap.output)
+    return _EMBEDDERS[key]
+
+
+def _random_views(img, n, rng):
+    W, H = img.size
+    out = []
+    for _ in range(n):
+        s = rng.uniform(0.6, 1.0)
+        cw, ch = int(W * s), int(H * s)
+        x, y = rng.integers(0, W - cw + 1), rng.integers(0, H - ch + 1)
+        c = img.crop((x, y, x + cw, y + ch))
+        if rng.random() < 0.5:
+            c = c.transpose(Image.FLIP_LEFT_RIGHT)
+        if rng.random() < 0.5:
+            c = c.transpose(Image.ROTATE_180)
+        out.append(np.asarray(c.resize((224, 224)), dtype="float32"))
+    return np.stack(out)
+
+
+def bad_head_probs(model, guard, head, image, n=32):
+    """[P(good), P(moderate), P(bad)] from the retrained grading layer (same crops for the same photo)."""
+    import hashlib
+    img = image.convert("RGB")
+    key = hashlib.md5(img.tobytes()).hexdigest()
+    a = _random_views(img, n, np.random.default_rng(int(key[:8], 16)))
+    E = np.concatenate([_gap_model(model).predict(a, verbose=0), _gap_model(guard).predict(a, verbose=0)], 1)
+    z = ((E - head["mu"]) / head["sd"]) @ head["W"] + head["b"]
+    z -= z.max(1, keepdims=True)
+    P = np.exp(z)
+    return (P / P.sum(1, keepdims=True)).mean(0)
+
+
 def _dashed(d, p0, p1, colour, width, dash=18):
     (x0, y0), (x1, y1) = p0, p1
     n = max(1, int(max(abs(x1 - x0), abs(y1 - y0)) / dash))
