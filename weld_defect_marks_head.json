@@ -1,0 +1,25 @@
+{
+ "classes": [
+  "no_defect",
+  "spatter",
+  "lack_of_fusion",
+  "uneven_bead",
+  "undercut"
+ ],
+ "threshold": 0.95,
+ "max_marks": 6,
+ "old_finder_types": [
+  "porosity",
+  "crack",
+  "burn_through"
+ ],
+ "training_windows": 3513,
+ "per_class": {
+  "no_defect": 1473,
+  "spatter": 1202,
+  "lack_of_fusion": 473,
+  "uneven_bead": 276,
+  "undercut": 89
+ },
+ "photos": 20
+}
