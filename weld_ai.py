@@ -143,7 +143,7 @@ def suspect_areas(guard, image, max_boxes=4):
 
 TYPE_LABELS = {
     "porosity": "Porosity", "spatter": "Spatter", "undercut": "Undercut", "burn_through": "Burn-through",
-    "crack": "Crack", "lack_of_fusion": "Lack of fusion / cold lap", "uneven_bead": "Uneven bead / humping",
+    "crack": "Crack", "lack_of_fusion": "Overlap / cold lap", "uneven_bead": "Uneven bead / humping",
 }
 TYPE_MIN_PROB = 0.60
 # Types the finder is less precise on (test precision: crack 0.25, porosity 0.54, burn-through 0.79)
@@ -171,6 +171,34 @@ GUARD_MIN = 0.60  # the defect checker must also call the window defective
 def _smooth(p, frac=0.04):
     k = max(3, int(len(p) * frac)) | 1
     return np.convolve(p, np.ones(k) / k, mode="same")
+
+
+def _find_bead_bright(a, sc, mh, mw):
+    """Fallback bead finder: a raised bead shows a strong bright ridge and/or shadow band across the plate.
+    a = small grey photo. Same return format as find_bead (original pixels), or None."""
+    h, w = a.shape
+    core = a[mh:h - mh, mw:w - mw]
+    best = None
+    for axis, prof, off in (("x", core.mean(0), mw), ("y", core.mean(1), mh)):
+        p = _smooth(prof)
+        n = len(p)
+        e = max(2, int(n * 0.03))  # ignore the very ends (photo edge fall-off)
+        base = float(np.median(p))
+        dev = np.abs(p - base)
+        dev[:e] = 0
+        dev[n - e:] = 0
+        i = int(np.argmax(dev))
+        contrast = dev[i] / (base + 1e-6)
+        near = np.arange(max(0, i - int(0.25 * n)), min(n, i + int(0.25 * n) + 1))
+        on = near[dev[near] >= 0.3 * dev[i]]
+        lo, hi = int(on.min()), int(on.max()) + 1
+        if best is None or contrast > best[0]:
+            best = (contrast, axis, lo + off, hi + off, (hi - lo) / n)
+    contrast, axis, lo, hi, width = best
+    if contrast < 0.35 or width > 0.4 or width < 0.04:
+        return None
+    length = h if axis == "x" else w
+    return axis, lo / sc, hi / sc, 0.0, length / sc
 
 
 def find_bead(image, size=320):
@@ -204,7 +232,8 @@ def find_bead(image, size=320):
             best = (contrast, axis, lo + off, hi + 1 + off, (hi - lo + 1) / len(p))
     contrast, axis, lo, hi, width = best
     if contrast < 0.6 or width > 0.45:
-        return None
+        # rough plate texture can hide the bead's ripples: try its light/shadow profile instead
+        return _find_bead_bright(np.asarray(small, dtype="float32"), sc, mh, mw)
     # along the bead: keep the stretch where the band is clearly textured (stops at the plate ends)
     band = tex[:, lo:hi] if axis == "x" else tex[lo:hi, :].T
     along = _smooth(band.mean(1), 0.03)
@@ -396,6 +425,101 @@ def detect_defect_marks(types_model, head, cfg, image):
         if p[k] >= thr:
             dets.append((box, classes[k], float(p[k])))
     return _nms(dets)[:int(cfg.get("max_marks", 6))]
+
+
+# v3.2 spatter-spot finder: spatter balls / pits are small round spots on the plate beside the bead. They are found
+# by shape (multi-scale Laplacian-of-Gaussian blobs that are round, not edges or lines), scored against the plate's
+# own grain level, only on the steel plate (colour like the plate beside the bead, edges removed), inside the HAZ.
+def spatter_spots(image, bead=None, k=6.0, sig_fr=(0.035, 0.05, 0.07), round_min=0.5):
+    """[(cx, cy, r, score)] strongest first, in pixels."""
+    import cv2
+    img = image.convert("RGB")
+    a = np.asarray(img.convert("L"), dtype="float32")
+    H, Wd = a.shape
+    bead = bead if bead is not None else find_bead(img)
+    if bead is None:
+        return []
+    axis, lo, hi, start, end = bead
+    bw = max(hi - lo, 0.03 * min(Wd, H))
+    _, z0, z1, _, _ = haz_zone(img, bead)
+    yy, xx = np.mgrid[0:H, 0:Wd]
+    across = xx if axis == "x" else yy
+    along = yy if axis == "x" else xx
+    plate = ((across < lo - 0.12 * bw) | (across > hi + 0.12 * bw)) & (across >= z0) & (across <= z1) & \
+            (along >= start) & (along <= end)
+    labb = cv2.GaussianBlur(cv2.cvtColor(np.asarray(img), cv2.COLOR_RGB2LAB).astype("float32"), (0, 0), max(3.0, 0.5 * bw))
+    alen = end - start
+    mid = (along >= start + 0.15 * alen) & (along <= end - 0.15 * alen)
+    side = (((across > lo - 1.2 * bw) & (across < lo - 0.3 * bw)) | ((across > hi + 0.3 * bw) & (across < hi + 1.2 * bw))) & mid
+    if side.sum() < 50:
+        return []
+    dist = np.sqrt(((labb - np.median(labb[side], 0)) ** 2).sum(-1))
+    thr = max(14.0, float(np.percentile(dist[side], 90)) * 1.6)
+    pm = ((dist < thr) | ((np.abs(across - (lo + hi) / 2) < 0.8 * bw) & mid)).astype("uint8")
+    _, cc = cv2.connectedComponents(pm, connectivity=4)
+    ids = np.unique(cc[side & (pm > 0)])
+    pm = np.isin(cc, ids[ids > 0]).astype("uint8")
+    er = int(max(3, 0.35 * bw)) | 1
+    plate &= cv2.erode(pm, cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (er, er))) > 0
+    e = int(0.02 * min(Wd, H)) + 2
+    plate[:e] = plate[-e:] = False
+    plate[:, :e] = plate[:, -e:] = False
+    if plate.sum() < 100:
+        return []
+    best = np.zeros_like(a)
+    rad = np.zeros_like(a)
+    for f in sig_fr:
+        s = max(1.2, f * bw)
+        g = cv2.GaussianBlur(a, (0, 0), s)
+        dxx = cv2.Sobel(g, cv2.CV_32F, 2, 0, ksize=3)
+        dyy = cv2.Sobel(g, cv2.CV_32F, 0, 2, ksize=3)
+        dxy = cv2.Sobel(g, cv2.CV_32F, 1, 1, ksize=3)
+        tr = dxx + dyy
+        root = np.sqrt(((dxx - dyy) / 2) ** 2 + dxy ** 2)
+        l1, l2 = tr / 2 + root, tr / 2 - root
+        lmax, lmin = np.maximum(np.abs(l1), np.abs(l2)), np.minimum(np.abs(l1), np.abs(l2))
+        roundish = (l1 * l2 > 0) & (lmin > round_min * lmax)  # a spot, not an edge or a line
+        L = s * s * tr
+        v = L[plate]
+        mad = float(np.median(np.abs(v - np.median(v)))) * 1.4826 + 1e-3
+        r = np.abs(L) / mad * roundish
+        upd = r > best
+        best[upd] = r[upd]
+        rad[upd] = s * 1.414
+    best[~plate] = 0
+    win = int(max(5, 0.12 * bw)) | 1
+    peak = (best == cv2.dilate(best, np.ones((win, win), "uint8"))) & (best > k)
+    ys, xs = np.nonzero(peak)
+    return sorted([(float(x), float(y), float(rad[y, x]), float(best[y, x])) for y, x in zip(ys, xs)], key=lambda t: -t[3])
+
+
+def detect_spatter_spots(image, min_score=12.0, max_boxes=4):
+    """Boxes around groups of clear spatter spots: [(box, "spatter", probability-like score)]."""
+    img = image.convert("RGB")
+    bead = find_bead(img)
+    if bead is None:
+        return []
+    spots = [t for t in spatter_spots(img, bead) if t[3] >= min_score]
+    if not spots:
+        return []
+    W, H = img.size
+    bw = bead[2] - bead[1]
+    groups = []
+    for s in spots:
+        for g in groups:
+            if any((s[0] - t[0]) ** 2 + (s[1] - t[1]) ** 2 < (0.9 * bw) ** 2 for t in g):
+                g.append(s)
+                break
+        else:
+            groups.append([s])
+    out, pad = [], 0.25 * bw
+    for g in groups:
+        box = (int(max(0, min(t[0] - t[2] for t in g) - pad)), int(max(0, min(t[1] - t[2] for t in g) - pad)),
+               int(min(W, max(t[0] + t[2] for t in g) + pad)), int(min(H, max(t[1] + t[2] for t in g) + pad)))
+        top = max(t[3] for t in g)
+        out.append((box, "spatter", float(min(0.99, 0.7 + top / 100)), sum(t[3] for t in g)))
+    out.sort(key=lambda d: -d[3])
+    return [d[:3] for d in out[:max_boxes]]
 
 
 def _dashed(d, p0, p1, colour, width, dash=18):
