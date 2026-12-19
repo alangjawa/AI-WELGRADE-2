@@ -62,7 +62,7 @@ CLASS_NAMES_PATH = APP_DIR / "class_names.json"
 FEEDBACK_CSV = APP_DIR / "user_evaluation_cqi.csv"
 
 IMG_SIZE = (224, 224)
-APP_VERSION = "AI-WELGRADE 3.0"
+APP_VERSION = "AI-WELGRADE 3.1"
 
 APP_URL = "https://ai-welgrade.streamlit.app/"
 FORM_URL = "https://docs.google.com/forms/d/e/1FAIpQLSeCRriu80Pyo4lReS4_EvjOwczZJBIgp83hBwS7hMqpddbN5A/viewform"
@@ -350,6 +350,24 @@ if model is not None and TYPES_PATH.exists():
     except Exception:
         types_model, TYPES_CFG = None, {}
 
+# v3.1 defect marker: layer retrained on the lecturers' red-box marks on PBS coupons (see weld_ai.detect_defect_marks)
+MARKS_PATH = APP_DIR / "weld_defect_marks_head.npz"
+MARKS_CFG_PATH = APP_DIR / "weld_defect_marks_head.json"
+
+
+@st.cache_resource(show_spinner=False)
+def load_marks_head():
+    z = np.load(MARKS_PATH)
+    return {k: z[k] for k in ("mu", "sd", "W", "b")}, json.loads(MARKS_CFG_PATH.read_text())
+
+
+marks_head, MARKS_CFG = None, {}
+if types_model is not None and MARKS_PATH.exists() and MARKS_CFG_PATH.exists():
+    try:
+        marks_head, MARKS_CFG = load_marks_head()
+    except Exception:
+        marks_head, MARKS_CFG = None, {}
+
 # Defect-type key -> name in the Learning Hub DEFECTS table
 TYPE_TO_DEFECT = {
     "porosity": "Porosity", "spatter": "Spatter", "undercut": "Undercut", "burn_through": "Burn-through",
@@ -567,6 +585,14 @@ def run_assessment(image, student_name, company, welding_process, project_type, 
             if predicted_class == "good_weld":
                 # crack and burn-through fail a weld outright, so they cannot sit on a weld graded Good
                 found = [d for d in found if d[1] not in ("crack", "burn_through")]
+            if marks_head is not None:
+                # v3.1: the lecturer-trained marker finds spatter / lack of fusion / uneven bead / undercut;
+                # the old finder is kept only for the types the lecturers have not marked yet, and only on
+                # welds not graded Good (on Good welds it gave false marks in the PBS test).
+                new = weld_ai.detect_defect_marks(types_model, marks_head, MARKS_CFG, image)
+                keep = set(MARKS_CFG.get("old_finder_types", [])) if predicted_class != "good_weld" else set()
+                old = [d for d in found if d[1] in keep and not any(weld_ai.overlaps(d[0], n[0]) for n in new)]
+                found = sorted(new + old, key=lambda d: -d[2])[:int(MARKS_CFG.get("max_marks", 6))]
         except Exception:
             found = []
     if found:
@@ -1772,6 +1798,7 @@ elif page == "About":
           <tr><td><b>Defect checker (grade)</b></td><td>{"Online" if guard is not None else "Offline"} · MobileNetV2, good vs bad, used in the overall grade</td></tr>
           <tr><td><b>Defect gate (marks)</b></td><td>{"Online" if gate is not None else "Offline"} · EfficientNetV2-B0, defect vs no defect, test accuracy {GATE_CFG.get("test_accuracy", 0) * 100:.1f}% on {GATE_CFG.get("test_images", 0):,} unseen photo crops</td></tr>
           <tr><td><b>Defect-type finder</b></td><td>{"Online" if types_model is not None else "Offline"} · EfficientNetV2-B0, 8 classes (no defect, porosity, spatter, undercut, burn-through, crack, lack of fusion / cold lap, uneven bead / humping), test accuracy {TYPES_CFG.get("test_accuracy", 0) * 100:.1f}% on {TYPES_CFG.get("test_images", 0):,} unseen photo crops</td></tr>
+          <tr><td><b>Lecturer-trained marker (v3.1)</b></td><td>{"Online" if marks_head is not None else "Offline"} · layer on the type finder retrained on PBS lecturers&#39; red-box marks (spatter, lack of fusion, uneven bead, undercut). Fair test on 20 PBS photos, one coupon left out: finds 30 of 62 lecturer boxes (v3.0: 10), 46 of 52 marks on a lecturer box, no false marks on 8 good welds (v3.0: 10)</td></tr>
           <tr><td><b>Where marks go</b></td><td>The weld bead is found first; only the bead and its toes are scanned</td></tr>
           <tr><td><b>Version</b></td><td>{APP_VERSION}</td></tr>
         </table></div>
