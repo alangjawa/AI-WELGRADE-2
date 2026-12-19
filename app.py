@@ -62,7 +62,7 @@ CLASS_NAMES_PATH = APP_DIR / "class_names.json"
 FEEDBACK_CSV = APP_DIR / "user_evaluation_cqi.csv"
 
 IMG_SIZE = (224, 224)
-APP_VERSION = "AI-WELGRADE 3.3"
+APP_VERSION = "AI-WELGRADE 3.2"
 
 APP_URL = "https://ai-welgrade.streamlit.app/"
 FORM_URL = "https://docs.google.com/forms/d/e/1FAIpQLSeCRriu80Pyo4lReS4_EvjOwczZJBIgp83hBwS7hMqpddbN5A/viewform"
@@ -309,25 +309,6 @@ if model is not None and GUARD_PATH.exists():
     except Exception:
         guard, GUARD_CFG = None, {}
 
-# Retrained 'bad' detector (v3.3): grading layer retrained on the laptop from PBS lecturer-graded coupons.
-BAD_HEAD_PATH = APP_DIR / "weld_grading_bad_head.npz"
-BAD_HEAD_CFG_PATH = APP_DIR / "weld_grading_bad_head.json"
-
-
-@st.cache_resource(show_spinner=False)
-def load_bad_head():
-    z = np.load(BAD_HEAD_PATH)
-    cfg = json.loads(BAD_HEAD_CFG_PATH.read_text()) if BAD_HEAD_CFG_PATH.exists() else {}
-    return {k: z[k] for k in z.files}, cfg
-
-
-bad_head, BAD_HEAD_CFG = None, {}
-if model is not None and guard is not None and BAD_HEAD_PATH.exists():
-    try:
-        bad_head, BAD_HEAD_CFG = load_bad_head()
-    except Exception:
-        bad_head, BAD_HEAD_CFG = None, {}
-
 # Defect gate (v3.0): EfficientNetV2-B0, defect vs no defect, trained on 14 public weld datasets.
 # Used only to confirm each marked window; the whole-photo grade still uses the v2.2 defect checker,
 # which grades PBS SMAW coupons better (11/15 instructor-graded photos vs 9/15).
@@ -545,19 +526,9 @@ def predict_image_enhanced(image, defect_sensitive=True):
             note = (f"Changed from {display_label(raw_class)} to {display_label(final_class)}: the defect checker "
                     f"(trained on ~2,000 extra weld photos) gives a bad-weld probability of {ai['guard_p_bad']:.0f}%, "
                     f"and the combined defect score is {ai['fused_score']:.0f}/100.")
-        confidence = ai["fused_confidence"]
-        if bad_head is not None and final_class != "bad_weld":
-            try:
-                pb = float(weld_ai.bad_head_probs(model, guard, bad_head, image)[2])
-                if pb >= float(BAD_HEAD_CFG.get("hybrid_bad", 0.70)):
-                    note = (f"Changed from {display_label(final_class)} to Bad Weld: the 'bad' detector retrained on "
-                            f"PBS lecturer-graded coupons gives a bad-weld probability of {pb * 100:.0f}%.")
-                    final_class, confidence = "bad_weld", pb * 100
-            except Exception:
-                pass
         return {
             "predicted_class": final_class,
-            "confidence": confidence,
+            "confidence": ai["fused_confidence"],
             "probabilities": probabilities,
             "raw_class": raw_class,
             "agreement": agreement,
@@ -1837,7 +1808,6 @@ elif page == "About":
           <tr><td><b>Mode</b></td><td>Lite Mode visual classification</td></tr>
           <tr><td><b>Engine status</b></td><td>{"Online" if not MODEL_ERROR else "Offline: " + html.escape(MODEL_ERROR[:160])}</td></tr>
           <tr><td><b>Defect checker (grade)</b></td><td>{"Online" if guard is not None else "Offline"} · MobileNetV2, good vs bad, used in the overall grade</td></tr>
-          <tr><td><b>Retrained &#39;bad&#39; detector (v3.3)</b></td><td>{"Online" if bad_head is not None else "Offline"} · grading layer retrained on the laptop from PBS lecturer-graded coupons (photos never uploaded); reports Bad when it is at least 70% sure. Fair test, one coupon left out at a time, 55 PBS photos: 43/55 correct grades (78%) vs 40/55 (73%) without it</td></tr>
           <tr><td><b>Defect gate (marks)</b></td><td>{"Online" if gate is not None else "Offline"} · EfficientNetV2-B0, defect vs no defect, test accuracy {GATE_CFG.get("test_accuracy", 0) * 100:.1f}% on {GATE_CFG.get("test_images", 0):,} unseen photo crops</td></tr>
           <tr><td><b>Defect-type finder</b></td><td>{"Online" if types_model is not None else "Offline"} · EfficientNetV2-B0, 8 classes (no defect, porosity, spatter, undercut, burn-through, crack, lack of fusion / cold lap, uneven bead / humping), test accuracy {TYPES_CFG.get("test_accuracy", 0) * 100:.1f}% on {TYPES_CFG.get("test_images", 0):,} unseen photo crops</td></tr>
           <tr><td><b>Lecturer-trained marker (v3.2)</b></td><td>{"Online" if marks_head is not None else "Offline"} · layer on the type finder retrained on PBS lecturers&#39; red-box marks (spatter, lack of fusion, uneven bead, undercut) + a spatter-spot finder for round spatter balls beside the bead. On a weld graded Good only the clearest spatter is marked (at most 2). Fair test on 26 PBS photos (81 lecturer boxes), one coupon left out: finds 37 of 81 boxes (v3.0: 14), 58 of 77 marks on a lecturer box; 7 marks on 8 good welds (v3.0: 10)</td></tr>
