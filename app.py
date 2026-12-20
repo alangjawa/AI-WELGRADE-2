@@ -318,8 +318,13 @@ BAD_HEAD_PATH = APP_DIR / "weld_grading_bad_head.npz"
 BAD_HEAD_CFG_PATH = APP_DIR / "weld_grading_bad_head.json"
 
 
-@st.cache_resource(show_spinner=False)
-def load_bad_head():
+def file_stamp(*paths):
+    """Changes when a file changes, so a retrained layer is reloaded without restarting the server."""
+    return tuple((p.stat().st_mtime_ns, p.stat().st_size) for p in paths if p.exists())
+
+
+@st.cache_resource(show_spinner=False, max_entries=1)
+def load_bad_head(stamp):
     z = np.load(BAD_HEAD_PATH)
     cfg = json.loads(BAD_HEAD_CFG_PATH.read_text()) if BAD_HEAD_CFG_PATH.exists() else {}
     return {k: z[k] for k in z.files}, cfg
@@ -328,7 +333,7 @@ def load_bad_head():
 bad_head, BAD_HEAD_CFG = None, {}
 if model is not None and guard is not None and BAD_HEAD_PATH.exists():
     try:
-        bad_head, BAD_HEAD_CFG = load_bad_head()
+        bad_head, BAD_HEAD_CFG = load_bad_head(file_stamp(BAD_HEAD_PATH, BAD_HEAD_CFG_PATH))
     except Exception:
         bad_head, BAD_HEAD_CFG = None, {}
 
@@ -376,8 +381,8 @@ MARKS_PATH = APP_DIR / "weld_defect_marks_head.npz"
 MARKS_CFG_PATH = APP_DIR / "weld_defect_marks_head.json"
 
 
-@st.cache_resource(show_spinner=False)
-def load_marks_head():
+@st.cache_resource(show_spinner=False, max_entries=1)
+def load_marks_head(stamp):
     z = np.load(MARKS_PATH)
     return {k: z[k] for k in ("mu", "sd", "W", "b")}, json.loads(MARKS_CFG_PATH.read_text())
 
@@ -385,7 +390,7 @@ def load_marks_head():
 marks_head, MARKS_CFG = None, {}
 if types_model is not None and MARKS_PATH.exists() and MARKS_CFG_PATH.exists():
     try:
-        marks_head, MARKS_CFG = load_marks_head()
+        marks_head, MARKS_CFG = load_marks_head(file_stamp(MARKS_PATH, MARKS_CFG_PATH))
     except Exception:
         marks_head, MARKS_CFG = None, {}
 
