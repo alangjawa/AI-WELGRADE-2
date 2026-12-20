@@ -63,7 +63,7 @@ CLASS_NAMES_PATH = APP_DIR / "class_names.json"
 FEEDBACK_CSV = APP_DIR / "user_evaluation_cqi.csv"
 
 IMG_SIZE = (224, 224)
-APP_VERSION = "AI-WELGRADE 4.0"
+APP_VERSION = "AI-WELGRADE 4.0.1"
 
 APP_URL = "https://ai-welgrade.streamlit.app/"
 FORM_URL = "https://docs.google.com/forms/d/e/1FAIpQLSeCRriu80Pyo4lReS4_EvjOwczZJBIgp83hBwS7hMqpddbN5A/viewform"

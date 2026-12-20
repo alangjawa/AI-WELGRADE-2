@@ -78,7 +78,9 @@ def _student_form(result, app_version):
         st.success(f"Dihantar kepada {sent['lecturer']}. No. rujukan: **{sent['ref']}**. Status: Menunggu Pengesahan.", icon=":material/check_circle:")
         if sent["duplicate"]:
             st.info("Penghantaran ini ditandakan Berulang kerana anda sudah menghantar projek yang sama semester ini.", icon=":material/content_copy:")
-        if not sent["mailed"]:
+        if sent["mailed"]:
+            st.caption("Email pengakuan telah dihantar. Jika tiada dalam Inbox, semak folder Spam dan tandakan Not spam.")
+        else:
             st.warning("Rekod anda sudah disimpan, tetapi email pengakuan gagal dihantar. Simpan no. rujukan di atas.", icon=":material/mail_off:")
         return
     if not st.session_state.get("verify_open"):
@@ -174,7 +176,7 @@ def _login(v):
         e = st.text_input("Email pensyarah", key="link_email")
         if st.form_submit_button("Hantar pautan"):
             v.request_link(e)
-            st.success("Jika email itu berdaftar, pautan log masuk telah dihantar.")
+            st.success("Jika email itu berdaftar, pautan log masuk telah dihantar. Semak juga folder Spam.")
     with t3, st.form("admin_login"):
         p = st.text_input("Kata laluan admin", type="password", max_chars=200)
         if st.form_submit_button("Log masuk admin"):

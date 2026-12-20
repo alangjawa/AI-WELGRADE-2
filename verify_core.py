@@ -19,6 +19,7 @@ import uuid
 import zipfile
 from datetime import datetime, timedelta, timezone
 from email.message import EmailMessage
+from email.utils import format_datetime, make_msgid
 from pathlib import Path
 
 MYT = timezone(timedelta(hours=8), "MYT")
@@ -226,6 +227,10 @@ class Mailer:
         m["From"] = f"AI-WELGRADE <{self.user or 'outbox@localhost'}>"
         m["To"] = to
         m["Subject"] = " ".join(subject.split())
+        m["Date"] = format_datetime(utcnow())
+        m["Message-ID"] = make_msgid(domain=(self.user or "outbox@localhost").split("@")[-1])
+        if self.user:
+            m["Reply-To"] = self.user
         m.set_content(text)
         if attachment:
             m.add_attachment(attachment[1], maintype="application", subtype="pdf", filename=attachment[0])
@@ -441,7 +446,8 @@ class Verify:
                             f"Salam {name},\n\nPenghantaran anda telah diterima dan sedang menunggu pengesahan {lect['name']}.\n\n"
                             f"No. rujukan: {sid[:8].upper()}\nKelas: {klass}\nProjek: {project}\n"
                             f"Skor awal AI: {total(scores)[0]} / {total(scores)[1]} ({CLASS_NAMES[ai_class]})\n\n"
-                            "Skor AI ialah penilaian awal. Markah muktamad ditentukan oleh pensyarah dan akan dihantar ke email ini.\n")
+                            "Skor AI ialah penilaian awal. Markah muktamad ditentukan oleh pensyarah dan akan dihantar ke email ini.\n\n"
+                            "Jika email ini masuk ke folder Spam, tandakan Not spam supaya keputusan anda sampai ke Inbox.\n")
         return row, mailed
 
     # ---- lecturer decisions (a lecturer can only see and change their own records)
