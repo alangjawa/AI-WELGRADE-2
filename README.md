@@ -1,4 +1,4 @@
-# AI-WELGRADE 4.0.3
+# AI-WELGRADE 4.0.4
 
 AI-Based Visual Welding Assessment and Rubric Scoring System, with a new futuristic interface.
 
@@ -24,7 +24,7 @@ pip install -r requirements.txt
 streamlit run app.py
 ```
 
-## AI models (version 4.0.3)
+## AI models (version 4.0.4)
 
 Since 4.0.2 the models run on ONNX Runtime instead of TensorFlow. The weights are the same; on 39 test photos the grades and marks were identical, with much less memory used.
 
@@ -35,9 +35,9 @@ Since 4.0.2 the models run on ONNX Runtime instead of TensorFlow. The weights ar
 | Retrained 'bad' detector (new in 3.3) | weld_grading_bad_head.npz / .json | Grading layer on the PBS specimen model + defect checker features, retrained on the laptop from PBS lecturer-graded coupons (the photos are not in this repo); reports Bad when it is at least 70% sure | Fair test, one coupon left out at a time, 55 PBS photos: 43/55 correct grades (78%) vs 40/55 (73%) without it |
 | Defect gate | weld_defect_gate.onnx | EfficientNetV2-B0, defect vs no defect; confirms each marked area | 89.3% accuracy, AUC 0.95 (1,578 unseen crops; the v2.3 checker scored 68.9% on the same crops) |
 | Defect-type finder | weld_defect_types.onnx | EfficientNetV2-B0; names porosity, spatter, undercut, burn-through, crack, lack of fusion / cold lap and uneven bead / humping | 88.7% accuracy (2,053 unseen crops) |
-| Lecturer-trained marker (3.1, retrained in 4.0.3) | weld_defect_marks_head.npz / .json | Small layer on the type finder, retrained on PBS lecturers' red-box marks (spatter, lack of fusion / incomplete weld, uneven bead, undercut) plus augmented copies (rotate, shear, flip, contrast, sharpness, brightness, colour tone); 3.2 adds a spatter-spot finder (round spatter balls / pits beside the bead, found by shape on the steel plate only) | Fair test, one coupon left out at a time, 29 workshop photos with 95 lecturer boxes: finds 44 boxes (38 before the 4.0.3 retraining), 70 of 98 marks on a lecturer box; on 8 good welds 7 marks, at most 2 per weld |
+| Lecturer-trained marker (3.1, retrained in 4.0.4) | weld_defect_marks_head.npz / .json | Small layer on the type finder, retrained on PBS lecturers' red-box marks (spatter, lack of fusion / incomplete weld, uneven bead, undercut) plus augmented copies (rotate, shear, flip, contrast, sharpness, brightness, colour tone); 3.2 adds a spatter-spot finder (round spatter balls / pits beside the bead, found by shape on the steel plate only) | Fair test, tested welds left out of training, 64 workshop photos with 103 lecturer boxes: finds 56 boxes (4.0.3: 44); 1 false mark on 13 photos where the lecturer rejected the marks or graded a clean weld (4.0.3: 11) |
 
-How marking works: the app first finds the weld bead, then scans only the bead and its toes. Since 3.1, spatter, lack of fusion, uneven bead and undercut are marked by the lecturer-trained marker (only when it is at least 95% sure); since 3.2 a spatter-spot finder also marks clear spatter balls. On a weld graded Good only the clearest spatter is marked (at most 2 marks). Porosity, crack and burn-through still come from the type finder, and only on welds not graded Good. Spatter is checked only in the HAZ, about 20 mm either side of the weld (taken as 2 bead widths, assuming a 10 mm SMAW cap); spatter further out is ignored, and the HAZ limits are drawn as dashed lines. All times are Malaysia time (UTC+8). An area is marked only when the defect-type finder and the defect gate agree. Crack and burn-through are not marked on a weld graded Good. Marks are for the student and instructor to confirm on the real weld. Crater and misalignment are not detected by AI; they stay on the visual checklist. The finder misses about 4 in 10 undercuts.
+How marking works: the app first finds the weld bead, then scans only the bead and its toes. Since 3.1, spatter, lack of fusion, uneven bead and undercut are marked by the lecturer-trained marker (only when it is at least 90% sure); since 3.2 a spatter-spot finder also marks clear spatter balls, and since 4.0.4 the lecturer-trained marker must agree with each of them. On a weld graded Good only the clearest spatter is marked (at most 2 marks). Porosity, crack and burn-through still come from the type finder, and only on welds not graded Good. Spatter is checked only in the HAZ, about 20 mm either side of the weld (taken as 2 bead widths, assuming a 10 mm SMAW cap); spatter further out is ignored, and the HAZ limits are drawn as dashed lines. All times are Malaysia time (UTC+8). An area is marked only when the defect-type finder and the defect gate agree. Crack and burn-through are not marked on a weld graded Good. Marks are for the student and instructor to confirm on the real weld. Crater and misalignment are not detected by AI; they stay on the visual checklist. The finder misses about 4 in 10 undercuts.
 
 How the figures were measured: 45,100 labelled images from 14 datasets turned out to be only 3,557 different photos (many re-uploads). Duplicates were grouped first, then the photos were split 76/12/12 into train / validation / test, so no test photo, or any copy of it, was seen in training. Model choices were made on validation; the test set was used once.
 

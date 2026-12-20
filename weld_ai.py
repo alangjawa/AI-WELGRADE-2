@@ -535,6 +535,25 @@ def detect_spatter_spots(image, min_score=12.0, max_boxes=4):
 # v3.3 retrained 'bad' detector (from the laptop auto-retrain, PBS coupons): a small layer on the GAP features of
 # the PBS specimen model + the defect checker, averaged over 32 random crops. When it gives P(bad) >= 0.70 the weld
 # is reported Bad. Fair test (one coupon left out at a time, 55 PBS photos): 43/55 vs 40/55 without it.
+def confirm_spots(types_model, head, image, spots, min_prob=0.5):
+    """v4.0.4: keep a spatter spot only when the lecturer-trained layer also sees spatter there.
+    The spot finder goes by shape alone, so chalk writing and heat marks looked like spatter to it."""
+    if not spots or min_prob <= 0:
+        return spots
+    img = image.convert("RGB")
+    W, H = img.size
+    crops = []
+    for (x0, y0, x1, y1), _, _ in spots:
+        sd = min(max(x1 - x0, y1 - y0) * 1.15, W, H)
+        x, y = min(max(0, (x0 + x1) / 2 - sd / 2), W - sd), min(max(0, (y0 + y1) / 2 - sd / 2), H - sd)
+        crops.append(np.asarray(img.crop((int(x), int(y), int(x + sd), int(y + sd))).resize(IMG_SIZE), dtype="float32"))
+    z = ((types_model.run(np.stack(crops), "gap")[0] - head["mu"]) / head["sd"]) @ head["W"] + head["b"]
+    z -= z.max(1, keepdims=True)
+    P = np.exp(z)
+    P /= P.sum(1, keepdims=True)
+    return [s for s, p in zip(spots, P) if p[1] >= min_prob]
+
+
 def _random_views(img, n, rng):
     W, H = img.size
     out = []

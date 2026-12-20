@@ -6,25 +6,26 @@
   "uneven_bead",
   "undercut"
  ],
- "threshold": 0.95,
+ "threshold": 0.9,
  "max_marks": 6,
  "old_finder_types": [
   "porosity",
   "crack",
   "burn_through"
  ],
- "training_windows": 5749,
+ "training_windows": 8733,
  "per_class": {
-  "no_defect": 2609,
-  "spatter": 1943,
+  "no_defect": 5206,
+  "spatter": 2058,
   "lack_of_fusion": 571,
-  "uneven_bead": 537,
+  "uneven_bead": 809,
   "undercut": 89
  },
- "photos": 29,
+ "photos": 64,
  "good_threshold": 0.98,
  "max_marks_good": 2,
  "spot_min": 15,
  "spot_min_good": 15,
- "version": "3.2"
+ "version": "3.2",
+ "spot_confirm": 0.5
 }
