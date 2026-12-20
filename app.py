@@ -58,12 +58,12 @@ st.set_page_config(
 
 APP_DIR = Path(__file__).parent
 ASSETS = APP_DIR / "assets"
-MODEL_PATH = APP_DIR / "mig_welding_lite_model.keras"
+MODEL_PATH = APP_DIR / "mig_welding_lite_model.onnx"
 CLASS_NAMES_PATH = APP_DIR / "class_names.json"
 FEEDBACK_CSV = APP_DIR / "user_evaluation_cqi.csv"
 
 IMG_SIZE = (224, 224)
-APP_VERSION = "AI-WELGRADE 4.0.1"
+APP_VERSION = "AI-WELGRADE 4.0.2"
 
 APP_URL = "https://ai-welgrade.streamlit.app/"
 FORM_URL = "https://docs.google.com/forms/d/e/1FAIpQLSeCRriu80Pyo4lReS4_EvjOwczZJBIgp83hBwS7hMqpddbN5A/viewform"
@@ -272,13 +272,12 @@ div[data-testid="stMetric"] {{ background: rgba(10,19,34,.7); border: 1px solid 
 
 
 # =========================
-# Load model (TensorFlow is imported here so the rest of the app still opens if it is missing)
+# Load model (ONNX Runtime is imported here so the rest of the app still opens if it is missing)
 # =========================
 
 @st.cache_resource(show_spinner="Starting the AI engine...")
 def load_model_and_classes():
-    import tensorflow as tf
-    model = tf.keras.models.load_model(MODEL_PATH)
+    model = weld_ai.OnnxModel(MODEL_PATH)
     with open(CLASS_NAMES_PATH, "r") as f:
         class_names = json.load(f)
     return model, class_names
@@ -294,15 +293,17 @@ except Exception as exc:  # keep the learning pages usable and explain the probl
         class_names = json.load(f)
 
 # Defect checker (v2.2): a second model, good vs bad, trained on ~2,000 public weld photos.
-GUARD_PATH = APP_DIR / "weld_defect_guard.keras"
+GUARD_PATH = APP_DIR / "weld_defect_guard.onnx"
 GUARD_CFG_PATH = APP_DIR / "weld_defect_guard.json"
 
 
 @st.cache_resource(show_spinner="Starting the defect checker...")
 def load_guard():
-    import tensorflow as tf
     cfg = json.loads(GUARD_CFG_PATH.read_text()) if GUARD_CFG_PATH.exists() else {}
-    return tf.keras.models.load_model(GUARD_PATH), cfg
+    m = weld_ai.OnnxModel(GUARD_PATH)
+    z = np.load(APP_DIR / "weld_defect_guard_top.npz")
+    m.top = (z["W"], z["b"])
+    return m, cfg
 
 
 guard, GUARD_CFG = None, {}
@@ -334,15 +335,14 @@ if model is not None and guard is not None and BAD_HEAD_PATH.exists():
 # Defect gate (v3.0): EfficientNetV2-B0, defect vs no defect, trained on 14 public weld datasets.
 # Used only to confirm each marked window; the whole-photo grade still uses the v2.2 defect checker,
 # which grades PBS SMAW coupons better (11/15 instructor-graded photos vs 9/15).
-GATE_PATH = APP_DIR / "weld_defect_gate.keras"
+GATE_PATH = APP_DIR / "weld_defect_gate.onnx"
 GATE_CFG_PATH = APP_DIR / "weld_defect_gate.json"
 
 
 @st.cache_resource(show_spinner="Starting the defect gate...")
 def load_gate():
-    import tensorflow as tf
     cfg = json.loads(GATE_CFG_PATH.read_text()) if GATE_CFG_PATH.exists() else {}
-    return tf.keras.models.load_model(GATE_PATH), cfg
+    return weld_ai.OnnxModel(GATE_PATH), cfg
 
 
 gate, GATE_CFG = None, {}
@@ -354,15 +354,14 @@ if model is not None and GATE_PATH.exists():
 
 # Defect-type finder (v3.0): EfficientNetV2-B0, 8 classes (no defect + 7 defect types), trained on 14 public
 # weld datasets (Roboflow Universe CC BY 4.0 + CC0). Scans along the weld bead window by window.
-TYPES_PATH = APP_DIR / "weld_defect_types.keras"
+TYPES_PATH = APP_DIR / "weld_defect_types.onnx"
 TYPES_CFG_PATH = APP_DIR / "weld_defect_types.json"
 
 
 @st.cache_resource(show_spinner="Starting the defect-type finder...")
 def load_types():
-    import tensorflow as tf
     cfg = json.loads(TYPES_CFG_PATH.read_text()) if TYPES_CFG_PATH.exists() else {}
-    return tf.keras.models.load_model(TYPES_PATH), cfg
+    return weld_ai.OnnxModel(TYPES_PATH), cfg
 
 
 types_model, TYPES_CFG = None, {}
@@ -459,7 +458,7 @@ def predict_image(image):
     arr = np.array(resized)
     arr = np.expand_dims(arr, axis=0)
 
-    prediction = model.predict(arr, verbose=0)[0]
+    prediction = model.predict(arr)[0]
     predicted_index = int(np.argmax(prediction))
     predicted_class = class_names[predicted_index]
     confidence = float(prediction[predicted_index] * 100)
@@ -1362,8 +1361,8 @@ elif page == "Assess Weld":
         st.error("The AI model could not be loaded, so analysis is not available on this computer.", icon=":material/error:")
         with st.expander("Technical detail"):
             st.code(MODEL_ERROR)
-        st.info("Check that TensorFlow is installed (`pip install -r requirements.txt`) and that "
-                "`mig_welding_lite_model.keras` is in the same folder as app.py. You can still use the live app at "
+        st.info("Check that ONNX Runtime is installed (`pip install -r requirements.txt`) and that "
+                "`mig_welding_lite_model.onnx` is in the same folder as app.py. You can still use the live app at "
                 f"{APP_URL}", icon=":material/info:")
         st.stop()
 

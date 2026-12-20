@@ -9,10 +9,41 @@ v2.3 added the defect-type finder, detect_defect_types).
   defect checker and drawn on the photo. Suspect areas show where the AI found defect-like
   features; they are not confirmed defect locations.
 """
+import os
+import threading
+
 import numpy as np
 from PIL import Image, ImageDraw, ImageFont
 
 IMG_SIZE = (224, 224)
+
+
+class OnnxModel:
+    """One of the app's networks (same weights as the .keras file) run with ONNX Runtime instead of TensorFlow,
+    which needs far less memory. Photos go through in small batches, one batch at a time for all users, so the
+    peak memory stays the same when several students press Run together."""
+    _turn = threading.Lock()
+
+    def __init__(self, path, batch=8):
+        import onnxruntime as ort
+        o = ort.SessionOptions()
+        o.enable_cpu_mem_arena = False  # give working memory back after each run
+        o.intra_op_num_threads = min(4, os.cpu_count() or 1)
+        self.session = ort.InferenceSession(str(path), o, providers=["CPUExecutionProvider"])
+        self.outputs = [x.name for x in self.session.get_outputs()]
+        self.batch = batch
+        self.top = None  # (W, b) of the last layer; only the defect checker needs it (suspect_areas)
+
+    def run(self, x, *names):
+        """The named outputs ("prob", "gap" or "fmap") for a stack of 224 x 224 RGB images (0-255)."""
+        parts = []
+        for i in range(0, len(x), self.batch):
+            with OnnxModel._turn:
+                parts.append(self.session.run(list(names), {"image": np.asarray(x[i:i + self.batch], dtype="float32")}))
+        return [np.concatenate(p) for p in zip(*parts)]
+
+    def predict(self, x):
+        return self.run(x, "prob")[0]
 
 # Fused defect score = 0.5 x defect checker P(bad) + 0.5 x original model (P(bad) + 0.5 x P(moderate)).
 # Below GOOD_MAX -> Good, from BAD_MIN -> Bad, in between -> Moderate.
@@ -54,7 +85,7 @@ def fused_confidence(cls, score):
 def analyse(model, class_names, guard, image):
     """Returns the evidence of both models and the fused result (classes as keys like 'good_weld')."""
     views = analysis_views(image)
-    preds = model.predict(views, verbose=0)
+    preds = model.predict(views)
     avg = preds.mean(axis=0)
     probs = {c: float(p) for c, p in zip(class_names, avg)}
     votes = [class_names[int(i)] for i in preds.argmax(axis=1)]
@@ -68,7 +99,7 @@ def analyse(model, class_names, guard, image):
     }
     if guard is None:
         return out
-    g = guard.predict(views, verbose=0).ravel()
+    g = guard.predict(views).ravel()
     g_bad = float(g.mean())
     orig_def = probs.get("bad_weld", 0) + 0.5 * probs.get("moderate_weld", 0)
     score = 0.5 * g_bad + 0.5 * orig_def
@@ -85,24 +116,13 @@ def analyse(model, class_names, guard, image):
 def suspect_areas(guard, image, max_boxes=4):
     """Grad-CAM on the defect checker: boxes (in original image pixels) around defect-like regions,
     each with a strength 0-1, plus the heat map (7 x 7, 0-1)."""
-    import tensorflow as tf
-
-    # the pretrained backbone (MobileNetV2 or EfficientNetV2), nested as a model inside the guard
-    base = next(l for l in guard.layers if isinstance(l, tf.keras.Model) and l.name != "augmentation")
-    rescale = next(l for l in guard.layers if isinstance(l, tf.keras.layers.Rescaling))
-    gap = next(l for l in guard.layers if isinstance(l, tf.keras.layers.GlobalAveragePooling2D))
-    dense = guard.layers[-1]
-
     img = image.convert("RGB")
     W, H = img.size
-    x = tf.convert_to_tensor(np.array(img.resize(IMG_SIZE))[None].astype("float32"))
-    with tf.GradientTape() as tape:
-        fmap = base(rescale(x), training=False)
-        tape.watch(fmap)
-        p = dense(gap(fmap))
-    grads = tape.gradient(p, fmap)[0].numpy()
-    fm = fmap[0].numpy()
-    weights = grads.mean(axis=(0, 1))
+    fm = guard.run(np.array(img.resize(IMG_SIZE))[None], "fmap")[0][0]
+    # gradient of P(bad) = sigmoid(mean(fmap) . W + b) with respect to the feature map, averaged over its cells
+    W_top, b_top = guard.top
+    p = 1 / (1 + np.exp(-(fm.mean(axis=(0, 1)) @ W_top[:, 0] + b_top[0])))
+    weights = W_top[:, 0] * p * (1 - p) / (fm.shape[0] * fm.shape[1])
     cam = np.maximum((fm * weights).sum(axis=-1), 0)
     if cam.max() <= 0:
         return [], cam
@@ -312,8 +332,8 @@ def _haz_windows(W, H, bead, zone):
 
 def _classify(types_model, guard, img, windows):
     batch = np.stack([np.asarray(img.crop(box).resize(IMG_SIZE)) for box in windows])
-    probs = types_model.predict(batch, verbose=0, batch_size=32)
-    g = guard.predict(batch, verbose=0, batch_size=32).ravel() if guard is not None else np.ones(len(windows))
+    probs = types_model.predict(batch)
+    g = guard.predict(batch).ravel() if guard is not None else np.ones(len(windows))
     return probs, g
 
 
@@ -380,7 +400,6 @@ def detect_defect_types(types_model, types, image, max_marks=6, min_prob=TYPE_MI
 # PBS coupons (spatter, incomplete weld = lack of fusion, uneven bead, undercut) + augmented copies.
 # Fair test (one coupon left out at a time, 20 PBS photos, 62 lecturer boxes): finds 30/62 boxes (old 10/62),
 # 46/52 marks on a lecturer box (old 17/21), 0 false marks on 8 good welds (old 10).
-_EMBEDDERS = {}
 
 
 def overlaps(a, b, frac=0.3):
@@ -388,15 +407,6 @@ def overlaps(a, b, frac=0.3):
     inter = max(0, min(a[2], b[2]) - max(a[0], b[0])) * max(0, min(a[3], b[3]) - max(a[1], b[1]))
     small = min((a[2] - a[0]) * (a[3] - a[1]), (b[2] - b[0]) * (b[3] - b[1]))
     return small > 0 and inter > frac * small
-
-
-def _types_embedder(types_model):
-    key = id(types_model)
-    if key not in _EMBEDDERS:
-        import tensorflow as tf
-        gap = [l for l in types_model.layers if isinstance(l, tf.keras.layers.GlobalAveragePooling2D)][-1]
-        _EMBEDDERS[key] = tf.keras.Model(types_model.inputs, gap.output)
-    return _EMBEDDERS[key]
 
 
 def detect_defect_marks(types_model, head, cfg, image):
@@ -412,7 +422,7 @@ def detect_defect_marks(types_model, head, cfg, image):
     if not windows:
         return []
     batch = np.stack([np.asarray(img.crop(box).resize(IMG_SIZE), dtype="float32") for box in windows])
-    E = _types_embedder(types_model).predict(batch, verbose=0, batch_size=32)
+    E = types_model.run(batch, "gap")[0]
     z = ((E - head["mu"]) / head["sd"]) @ head["W"] + head["b"]
     z -= z.max(1, keepdims=True)
     P = np.exp(z)
@@ -525,15 +535,6 @@ def detect_spatter_spots(image, min_score=12.0, max_boxes=4):
 # v3.3 retrained 'bad' detector (from the laptop auto-retrain, PBS coupons): a small layer on the GAP features of
 # the PBS specimen model + the defect checker, averaged over 32 random crops. When it gives P(bad) >= 0.70 the weld
 # is reported Bad. Fair test (one coupon left out at a time, 55 PBS photos): 43/55 vs 40/55 without it.
-def _gap_model(m):
-    key = ("gap", id(m))
-    if key not in _EMBEDDERS:
-        import tensorflow as tf
-        gap = [l for l in m.layers if isinstance(l, tf.keras.layers.GlobalAveragePooling2D)][-1]
-        _EMBEDDERS[key] = tf.keras.Model(m.inputs, gap.output)
-    return _EMBEDDERS[key]
-
-
 def _random_views(img, n, rng):
     W, H = img.size
     out = []
@@ -556,7 +557,7 @@ def bad_head_probs(model, guard, head, image, n=32):
     img = image.convert("RGB")
     key = hashlib.md5(img.tobytes()).hexdigest()
     a = _random_views(img, n, np.random.default_rng(int(key[:8], 16)))
-    E = np.concatenate([_gap_model(model).predict(a, verbose=0), _gap_model(guard).predict(a, verbose=0)], 1)
+    E = np.concatenate([model.run(a, "gap")[0], guard.run(a, "gap")[0]], 1)
     z = ((E - head["mu"]) / head["sd"]) @ head["W"] + head["b"]
     z -= z.max(1, keepdims=True)
     P = np.exp(z)
