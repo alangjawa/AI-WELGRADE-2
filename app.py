@@ -63,7 +63,7 @@ CLASS_NAMES_PATH = APP_DIR / "class_names.json"
 FEEDBACK_CSV = APP_DIR / "user_evaluation_cqi.csv"
 
 IMG_SIZE = (224, 224)
-APP_VERSION = "AI-WELGRADE 4.0.2"
+APP_VERSION = "AI-WELGRADE 4.0.3"
 
 APP_URL = "https://ai-welgrade.streamlit.app/"
 FORM_URL = "https://docs.google.com/forms/d/e/1FAIpQLSeCRriu80Pyo4lReS4_EvjOwczZJBIgp83hBwS7hMqpddbN5A/viewform"
@@ -1854,7 +1854,7 @@ elif page == "About":
           <tr><td><b>Retrained &#39;bad&#39; detector (v3.3)</b></td><td>{"Online" if bad_head is not None else "Offline"} · grading layer retrained on the laptop from PBS lecturer-graded coupons (photos never uploaded); reports Bad when it is at least 70% sure. Fair test, one coupon left out at a time, 55 PBS photos: 43/55 correct grades (78%) vs 40/55 (73%) without it. Repeated on 20 Dec 2026 without photos that have conflicting lecturer grades: 40/52 (77%)</td></tr>
           <tr><td><b>Defect gate (marks)</b></td><td>{"Online" if gate is not None else "Offline"} · EfficientNetV2-B0, defect vs no defect, test accuracy {GATE_CFG.get("test_accuracy", 0) * 100:.1f}% on {GATE_CFG.get("test_images", 0):,} unseen photo crops from public datasets (not PBS workshop photos)</td></tr>
           <tr><td><b>Defect-type finder</b></td><td>{"Online" if types_model is not None else "Offline"} · EfficientNetV2-B0, 8 classes (no defect, porosity, spatter, undercut, burn-through, crack, lack of fusion / cold lap, uneven bead / humping), test accuracy {TYPES_CFG.get("test_accuracy", 0) * 100:.1f}% on {TYPES_CFG.get("test_images", 0):,} unseen photo crops from public datasets (not PBS workshop photos)</td></tr>
-          <tr><td><b>Lecturer-trained marker (v3.2)</b></td><td>{"Online" if marks_head is not None else "Offline"} · layer on the type finder retrained on PBS lecturers&#39; red-box marks (spatter, lack of fusion, uneven bead, undercut) + a spatter-spot finder for round spatter balls beside the bead. On a weld graded Good only the clearest spatter is marked (at most 2). Fair test on 26 PBS photos (81 lecturer boxes), one coupon left out: finds 37 of 81 boxes (v3.0: 14), 58 of 77 marks on a lecturer box; 7 marks on 8 good welds (v3.0: 10)</td></tr>
+          <tr><td><b>Lecturer-trained marker (v4.0.3)</b></td><td>{"Online" if marks_head is not None else "Offline"} · layer on the type finder retrained on PBS lecturers&#39; red-box marks (spatter, lack of fusion, uneven bead, undercut) + a spatter-spot finder for round spatter balls beside the bead. On a weld graded Good only the clearest spatter is marked (at most 2). Fair test on 29 workshop photos (95 lecturer boxes), one coupon left out: finds 44 of 95 boxes (before retraining: 38), 70 of 98 marks on a lecturer box; 7 marks on 8 good welds</td></tr>
           <tr><td><b>Where marks go</b></td><td>The weld bead is found first; only the bead and its toes are scanned</td></tr>
           <tr><td><b>Version</b></td><td>{APP_VERSION}</td></tr>
         </table></div>

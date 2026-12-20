@@ -13,15 +13,15 @@
   "crack",
   "burn_through"
  ],
- "training_windows": 5156,
+ "training_windows": 5749,
  "per_class": {
-  "no_defect": 2508,
-  "spatter": 1758,
-  "lack_of_fusion": 473,
-  "uneven_bead": 328,
+  "no_defect": 2609,
+  "spatter": 1943,
+  "lack_of_fusion": 571,
+  "uneven_bead": 537,
   "undercut": 89
  },
- "photos": 26,
+ "photos": 29,
  "good_threshold": 0.98,
  "max_marks_good": 2,
  "spot_min": 15,
