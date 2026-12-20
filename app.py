@@ -34,6 +34,7 @@ import streamlit.components.v1 as components
 from PIL import Image
 from streamlit_option_menu import option_menu
 
+import verify_ui
 import weld_ai
 
 from reportlab.graphics.shapes import Drawing, Rect
@@ -52,7 +53,7 @@ st.set_page_config(
     page_title="AI-WELGRADE · Command Center",
     page_icon="🔥",
     layout="wide",
-    initial_sidebar_state="expanded",
+    initial_sidebar_state="auto",
 )
 
 APP_DIR = Path(__file__).parent
@@ -62,7 +63,7 @@ CLASS_NAMES_PATH = APP_DIR / "class_names.json"
 FEEDBACK_CSV = APP_DIR / "user_evaluation_cqi.csv"
 
 IMG_SIZE = (224, 224)
-APP_VERSION = "AI-WELGRADE 3.3"
+APP_VERSION = "AI-WELGRADE 4.0"
 
 APP_URL = "https://ai-welgrade.streamlit.app/"
 FORM_URL = "https://docs.google.com/forms/d/e/1FAIpQLSeCRriu80Pyo4lReS4_EvjOwczZJBIgp83hBwS7hMqpddbN5A/viewform"
@@ -115,6 +116,8 @@ html, body, .stApp, .stMarkdown, p, li, label, input, textarea {{ font-family: '
 h1, h2, h3 {{ font-family: 'Big Shoulders Display', sans-serif !important; letter-spacing: .02em; text-transform: uppercase; color: var(--text) !important; }}
 section[data-testid="stSidebar"] {{ background: linear-gradient(180deg, #060D19, #03060C); border-right: 1px solid var(--line); }}
 section[data-testid="stSidebar"] div {{ overflow: hidden !important; }}
+section[data-testid="stSidebar"] div[data-testid="stSidebarContent"] {{ overflow-y: auto !important; }}  /* short screens must be able to reach the last menu item */
+@media (max-height: 760px) {{ .side-title .tagline {{ display: none; }} }}
 
 /* buttons */
 button[data-testid="stBaseButton-primary"] {{ background: linear-gradient(90deg, var(--cyan), #7CF3FF) !important; color: #021018 !important;
@@ -1171,8 +1174,8 @@ def model_status_chip():
 # Navigation
 # =========================
 
-menu_options = ["Command Center", "Assess Weld", "Dashboard", "Learning Hub", "About", "Feedback"]
-PAGE_KEYS = {"home": 0, "assessment": 1, "dashboard": 2, "learn": 3, "about": 4, "feedback": 5}
+menu_options = ["Command Center", "Assess Weld", "Dashboard", "Learning Hub", "About", "Feedback", "Lecturer Portal"]
+PAGE_KEYS = {"home": 0, "assessment": 1, "dashboard": 2, "learn": 3, "about": 4, "feedback": 5, "lecturer": 6}
 
 # Links such as ?page=assessment&sample=butt_good open a page directly (useful for QR codes and demos)
 params = st.query_params
@@ -1181,6 +1184,8 @@ if "query_handled" not in st.session_state:
     if params.get("sample") in SAMPLES:
         st.session_state["pending_sample"] = params.get("sample")
         st.session_state["redirect_page"] = 1
+    elif params.get("verify"):      # sign-in link from a lecturer email
+        st.session_state["redirect_page"] = PAGE_KEYS["lecturer"]
     elif params.get("page") in PAGE_KEYS:
         st.session_state["redirect_page"] = PAGE_KEYS[params.get("page")]
 
@@ -1201,7 +1206,7 @@ with st.sidebar:
     show_html(f"""
         <div class="hud side-title">
           <b>AI-WELGRADE</b>
-          <div>AI-Based Visual Welding Assessment and Rubric Scoring System</div>
+          <div class="tagline">AI-Based Visual Welding Assessment and Rubric Scoring System</div>
           <div style="margin-top:10px">{model_status_chip()}</div>
         </div>
     """)
@@ -1219,7 +1224,7 @@ with st.sidebar:
     option_menu(
         menu_title=None,
         options=menu_options,
-        icons=["cpu", "camera", "bar-chart-line", "mortarboard", "info-circle", "chat-square-text"],
+        icons=["cpu", "camera", "bar-chart-line", "mortarboard", "info-circle", "chat-square-text", "person-check"],
         default_index=menu_options.index(st.session_state["nav"]),
         key="navigation_menu",
         manual_select=manual_index,
@@ -1227,7 +1232,7 @@ with st.sidebar:
         styles={
             "container": {"padding": "6px", "background-color": "rgba(10,19,34,.8)", "border-radius": "14px", "border": f"1px solid {LINE}"},
             "icon": {"font-size": "16px", "color": CYAN},
-            "nav-link": {"font-size": "14px", "margin": "3px 0", "border-radius": "10px", "color": TEXT,
+            "nav-link": {"font-size": "14px", "margin": "2px 0", "padding": "6px 14px", "border-radius": "10px", "color": TEXT,
                          "font-family": "Chakra Petch, sans-serif", "letter-spacing": ".06em", "--hover-color": "#11223A"},
             "nav-link-selected": {"background": "linear-gradient(90deg, rgba(59,232,255,.25), rgba(59,232,255,.05))",
                                   "color": "#fff", "font-weight": "700", "border": "1px solid rgba(59,232,255,.5)"},
@@ -1313,6 +1318,10 @@ if page == "Command Center":
     show_html('<div class="hud grid g4">' + "".join(
         f'<div class="tile"><span class="n">0{i}</span><div class="ic">{icon}</div><b>{title}</b><span>{text}</span></div>'
         for i, (icon, title, text) in enumerate(steps, start=1)) + "</div>")
+
+    if verify_ui.enabled():
+        section("Panduan Penggunaan", None, "Guide")
+        verify_ui.guide(show_html)
 
     section("What the AI looks for", "Real student specimens from Politeknik Banting workshops.", "Classes")
     kinds = [
@@ -1586,6 +1595,12 @@ elif page == "Assess Weld":
             )
             st.caption("Corrected photos are the most valuable data for retraining the model. Download them from the Dashboard.")
 
+        if verify_ui.enabled():
+            st.write("")
+            with st.container(border=True):
+                panel_heading("04", "Pengesahan pensyarah (pilihan)")
+                verify_ui.student_form(result, APP_VERSION)
+
         st.write("")
         if conf < 60:
             st.error("Low confidence result. Instructor review is strongly required.", icon=":material/error:")
@@ -1627,7 +1642,7 @@ elif page == "Assess Weld":
 
 elif page == "Dashboard":
     show_html('<div class="hud"><div class="k">Module 04</div><div class="sec" style="margin-top:4px"><b>Session dashboard</b><i></i></div>'
-              '<div class="note">Every weld assessed in this browser session. Nothing is uploaded or stored on a server; download the table before you close the tab.</div></div>')
+              '<div class="note">Every weld assessed in this browser session. Nothing is stored on a server unless you send a result for lecturer verification; download the table before you close the tab.</div></div>')
     stats = history_stats()
     if not stats:
         show_html("""
@@ -1837,9 +1852,9 @@ elif page == "About":
           <tr><td><b>Mode</b></td><td>Lite Mode visual classification</td></tr>
           <tr><td><b>Engine status</b></td><td>{"Online" if not MODEL_ERROR else "Offline: " + html.escape(MODEL_ERROR[:160])}</td></tr>
           <tr><td><b>Defect checker (grade)</b></td><td>{"Online" if guard is not None else "Offline"} · MobileNetV2, good vs bad, used in the overall grade</td></tr>
-          <tr><td><b>Retrained &#39;bad&#39; detector (v3.3)</b></td><td>{"Online" if bad_head is not None else "Offline"} · grading layer retrained on the laptop from PBS lecturer-graded coupons (photos never uploaded); reports Bad when it is at least 70% sure. Fair test, one coupon left out at a time, 55 PBS photos: 43/55 correct grades (78%) vs 40/55 (73%) without it</td></tr>
-          <tr><td><b>Defect gate (marks)</b></td><td>{"Online" if gate is not None else "Offline"} · EfficientNetV2-B0, defect vs no defect, test accuracy {GATE_CFG.get("test_accuracy", 0) * 100:.1f}% on {GATE_CFG.get("test_images", 0):,} unseen photo crops</td></tr>
-          <tr><td><b>Defect-type finder</b></td><td>{"Online" if types_model is not None else "Offline"} · EfficientNetV2-B0, 8 classes (no defect, porosity, spatter, undercut, burn-through, crack, lack of fusion / cold lap, uneven bead / humping), test accuracy {TYPES_CFG.get("test_accuracy", 0) * 100:.1f}% on {TYPES_CFG.get("test_images", 0):,} unseen photo crops</td></tr>
+          <tr><td><b>Retrained &#39;bad&#39; detector (v3.3)</b></td><td>{"Online" if bad_head is not None else "Offline"} · grading layer retrained on the laptop from PBS lecturer-graded coupons (photos never uploaded); reports Bad when it is at least 70% sure. Fair test, one coupon left out at a time, 55 PBS photos: 43/55 correct grades (78%) vs 40/55 (73%) without it. Repeated on 20 Dec 2026 without photos that have conflicting lecturer grades: 40/52 (77%)</td></tr>
+          <tr><td><b>Defect gate (marks)</b></td><td>{"Online" if gate is not None else "Offline"} · EfficientNetV2-B0, defect vs no defect, test accuracy {GATE_CFG.get("test_accuracy", 0) * 100:.1f}% on {GATE_CFG.get("test_images", 0):,} unseen photo crops from public datasets (not PBS workshop photos)</td></tr>
+          <tr><td><b>Defect-type finder</b></td><td>{"Online" if types_model is not None else "Offline"} · EfficientNetV2-B0, 8 classes (no defect, porosity, spatter, undercut, burn-through, crack, lack of fusion / cold lap, uneven bead / humping), test accuracy {TYPES_CFG.get("test_accuracy", 0) * 100:.1f}% on {TYPES_CFG.get("test_images", 0):,} unseen photo crops from public datasets (not PBS workshop photos)</td></tr>
           <tr><td><b>Lecturer-trained marker (v3.2)</b></td><td>{"Online" if marks_head is not None else "Offline"} · layer on the type finder retrained on PBS lecturers&#39; red-box marks (spatter, lack of fusion, uneven bead, undercut) + a spatter-spot finder for round spatter balls beside the bead. On a weld graded Good only the clearest spatter is marked (at most 2). Fair test on 26 PBS photos (81 lecturer boxes), one coupon left out: finds 37 of 81 boxes (v3.0: 14), 58 of 77 marks on a lecturer box; 7 marks on 8 good welds (v3.0: 10)</td></tr>
           <tr><td><b>Where marks go</b></td><td>The weld bead is found first; only the bead and its toes are scanned</td></tr>
           <tr><td><b>Version</b></td><td>{APP_VERSION}</td></tr>
@@ -1871,6 +1886,10 @@ elif page == "About":
 # =========================
 # CQI Feedback
 # =========================
+
+elif page == "Lecturer Portal":
+    verify_ui.lecturer_page(show_html)
+
 
 elif page == "Feedback":
     show_html('<div class="hud"><div class="k">Module 07 · CQI</div><div class="sec" style="margin-top:4px"><b>Feedback</b><i></i></div>'

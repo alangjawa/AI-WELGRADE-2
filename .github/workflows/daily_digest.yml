@@ -1,0 +1,24 @@
+name: Lecturer daily digest
+on:
+  schedule:
+    - cron: "0 0 * * *"   # 08:00 Malaysia time, every day (also keeps the free Supabase project active)
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  digest:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: pip install requests
+      - run: python daily_digest.py
+        env:
+          VERIFY_SUPABASE_URL: ${{ secrets.VERIFY_SUPABASE_URL }}
+          VERIFY_SUPABASE_KEY: ${{ secrets.VERIFY_SUPABASE_KEY }}
+          VERIFY_GMAIL_USER: ${{ secrets.VERIFY_GMAIL_USER }}
+          VERIFY_GMAIL_APP_PASSWORD: ${{ secrets.VERIFY_GMAIL_APP_PASSWORD }}
+          VERIFY_APP_URL: https://ai-welgrade-2.streamlit.app
